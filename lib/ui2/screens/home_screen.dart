@@ -38,6 +38,8 @@ import 'package:provider/provider.dart';
 
 import '../../ai/briefing.dart'
     show Briefing, BriefingPeriod, BriefingStore, currentBriefingPeriod, resolveBriefingToShow;
+import '../../compute/body_battery.dart'
+    show computeBodyBattery, extractSleepBatteryContext;
 import '../../compute/findings.dart'
     show
         isRecentFindingDate,
@@ -74,9 +76,9 @@ import '../profile/profile.dart';
 import '../profile/wearable_numbers.dart'
     show WearableCells, kHomeWearableRows;
 import '../ui2.dart';
-import '../live_hr.dart';
 import '../guides/help_entry.dart';
 import 'ai_briefing.dart' show AiBriefingScreen;
+import 'body_battery_card.dart' show BodyBatteryCard;
 import 'coach.dart';
 import 'detected_activities.dart';
 import 'day_timeline.dart' show DayTimelineScreen;
@@ -1822,6 +1824,11 @@ class HomeData {
   /// so; recovery is still withheld entirely until the night settles.
   final bool sleepProvisional;
 
+  /// Main sleep wake timestamp (epoch seconds) and daytime nap minutes read
+  /// from `getDaySleepV2`, used on read by [computeBodyBattery].
+  final int? wakeTs;
+  final int napMin;
+
   const HomeData({
     this.name,
     this.dayId,
@@ -1846,6 +1853,8 @@ class HomeData {
     this.readinessUpdate,
     this.sleepStages,
     this.sleepProvisional = false,
+    this.wakeTs,
+    this.napMin = 0,
   });
 
   /// The three illness fields, replaced together. Test-facing sugar, and they
@@ -1867,6 +1876,8 @@ class HomeData {
         strainTarget: strainTarget,
         sleepStages: sleepStages,
         sleepProvisional: sleepProvisional,
+        wakeTs: wakeTs,
+        napMin: napMin,
         heldOverNight: heldOverNight,
         illnessState: state,
         illnessDay: day,
@@ -1909,6 +1920,7 @@ class HomeData {
     // getDaySleepV2). Absent stays absent: the ring shows the labelled
     // default, and never measures an old night against today's need.
     final need = metricOf(sleep['need_min']);
+    final batSleep = extractSleepBatteryContext(sleep);
     return HomeData(
       name: profile['name']?.toString(),
       dayId: date,
@@ -1924,6 +1936,8 @@ class HomeData {
       // target yet" on every day but today.
       sleepNeedMin: need,
       sleepStages: sleepStagesOf(sleep),
+      wakeTs: batSleep.wakeTs,
+      napMin: batSleep.napMin,
       stepGoal: (profile['step_goal'] as num?)?.toInt() ?? kDefaultStepGoal,
     );
   }
@@ -1931,7 +1945,7 @@ class HomeData {
   static Future<HomeData> load(LocalRepository repo, [AppLocalizations? l]) async {
     // getToday and the night's stage read decode the same stored day bundle:
     // read both in one scope, so the UI isolate decodes it once per reload.
-    final (today, stages) = await repo.sharingDayReads(() async {
+    final (today, stages, batSleep) = await repo.sharingDayReads(() async {
       final t = await repo.getToday();
       final sl = t['sleep'];
       final settled = overnightMetric(
@@ -1944,12 +1958,15 @@ class HomeData {
           // TODAY, never from the prior night the label names.
           : (provisionalSleepOf(t).value != null ? day : null);
       SleepStageMin? st;
+      ({int? wakeTs, int napMin}) sleepCtx = (wakeTs: null, napMin: 0);
       if (night != null) {
         try {
-          st = sleepStagesOf(await repo.getDaySleepV2(night));
+          final sleepV2 = await repo.getDaySleepV2(night);
+          st = sleepStagesOf(sleepV2);
+          sleepCtx = extractSleepBatteryContext(sleepV2);
         } catch (_) {}
       }
-      return (t, st);
+      return (t, st, sleepCtx);
     });
     final cd = await repo.getInsights();
     final profile = await repo.getProfile();
@@ -2013,6 +2030,8 @@ class HomeData {
       sleepMin: sleepMin,
       sleepStages: stages,
       sleepProvisional: sleepProvisional,
+      wakeTs: batSleep.wakeTs,
+      napMin: batSleep.napMin,
       rhr: overnightMetric(today, d('resting_hr'), l),
       steps: metricOf(d('steps')),
       calories: metricOf(d('calories')),
@@ -2677,6 +2696,19 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
 
         const SizedBox(height: S.x3),
         const DetectedActivitiesCard(),
+        BodyBatteryCard(
+          reading: computeBodyBattery(
+            readiness: d.readiness.value?.toDouble(),
+            sleepMin: d.sleepMin.value?.toDouble(),
+            sleepNeedMin: d.sleepNeedMin.value?.toDouble(),
+            strain: d.strain.value?.toDouble(),
+            strainTarget: (d.strainTarget?['value'] as num?)?.toDouble(),
+            napMin: d.napMin,
+            wakeTs: d.wakeTs,
+            now: widget.now,
+            isPastDay: !isToday,
+          ),
+        ),
         const CommunityNudge(),
 
         // ── the rollup was withheld, not absent ──

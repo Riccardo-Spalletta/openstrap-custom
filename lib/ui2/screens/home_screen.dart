@@ -2565,15 +2565,21 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
       // ── Live Heart Rate Card ──
       // When viewing today, live heart rate sits prominently as the very first card on Home.
       // Tapping it opens the detailed heart rate chart and metrics (MetricDetail).
+      // Spacing is trailing (matching dayNavRow and _phaseStatusCard) so every
+      // top card has a single uniform S.x3 gap above and below it.
       if (isToday) ...[
-        if (c.select<AppState, bool>((a) => a.updateAvailable)) ...[
-          const SizedBox(height: S.x3),
+        if (c.select<AppState, bool>(
+          (a) =>
+              a.updateAvailable &&
+              (a.appStatus?.update?.apkUrl?.isNotEmpty ?? false),
+        )) ...[
           const _PoohwUpdateCard(),
+          const SizedBox(height: S.x3),
         ],
-        const SizedBox(height: S.x3),
         LiveHrCard(
           onTap: () => go(c, const MetricDetail('resting_hr')),
         ),
+        const SizedBox(height: S.x3),
       ],
       // A sync or a derive in flight on an ordinary morning. It used to show
       // only on a bare day, so yesterday's rings sat on screen during a sync

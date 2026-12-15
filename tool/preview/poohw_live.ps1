@@ -110,6 +110,15 @@ function Find-PoohwPackage {
     return $null
 }
 
+function Stop-ExistingScrcpy {
+    $running = @(Get-Process -Name "scrcpy" -ErrorAction SilentlyContinue)
+    if ($running.Count -gt 0) {
+        Write-Host "[i] Chiudo $($running.Count) finestra/e scrcpy gia aperta/e per evitare conflitti di display..." -ForegroundColor DarkGray
+        $running | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 400
+    }
+}
+
 function Start-AppVirtualDisplay {
     param([string]$ScrcpyExe, [string]$AdbExe)
     $serial = Ensure-ReadyDevice -AdbExe $AdbExe
@@ -122,20 +131,25 @@ function Start-AppVirtualDisplay {
         return
     }
 
+    Stop-ExistingScrcpy
     Write-Host ""
     Write-Host "[OK] Avvio finestra dedicata Poohw ($pkg) su $serial..." -ForegroundColor Green
     Write-Host "     (Puoi continuare a usare il telefono o spegnere lo schermo!)" -ForegroundColor DarkGray
+    Write-Host "     (Nota: se apri Poohw anche sul telefono o premi Home/Indietro, torna sulla home vuota)" -ForegroundColor DarkGray
 
     $argsList = @(
         "-s", $serial,
         "--new-display=1080x2340/420",
-        "--start-app=$pkg",
+        "--no-vd-destroy-content",
+        "--start-app=+$pkg",
         "--no-audio",
         "--window-title=Poohw Live"
     )
 
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     & $ScrcpyExe @argsList
-    if ($LASTEXITCODE -ne 0) {
+    $sw.Stop()
+    if ($LASTEXITCODE -ne 0 -and $sw.Elapsed.TotalSeconds -lt 4) {
         Write-Host ""
         Write-Host "[!] Il display virtuale non e supportato da questo dispositivo/ROM. Passo al mirroring classico..." -ForegroundColor Yellow
         Start-FullMirror -ScrcpyExe $ScrcpyExe -AdbExe $AdbExe -Serial $serial
@@ -149,6 +163,7 @@ function Start-FullMirror {
         if (-not $Serial) { return }
     }
 
+    Stop-ExistingScrcpy
     $pkg = Find-PoohwPackage -AdbExe $AdbExe -Serial $Serial
     $argsList = @(
         "-s", $Serial,

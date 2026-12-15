@@ -251,7 +251,7 @@ class EdgeTrackingService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "Edge Tracking",
+                "Poohw",
                 NotificationManager.IMPORTANCE_LOW,
             )
             ch.description = "Keeps your strap syncing in the background"
@@ -263,7 +263,7 @@ class EdgeTrackingService : Service() {
 
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Edge Tracking")
+            .setContentTitle("Poohw")
             .setContentText("Keeping your strap in sync")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)

@@ -1,6 +1,6 @@
 {
   "@@locale": "th",
-  "appTitle": "OpenStrap",
+  "appTitle": "Poohw",
   "@appTitle": {
     "description": "App name shown in the OS task switcher / MaterialApp title."
   },
@@ -24,14 +24,14 @@
   "coachChatgptUsingPlanShort": "กำลังใช้แพ็กเกจ ChatGPT",
   "coachChatgptSharingNotAllowed": "ลงชื่อเข้าใช้แล้ว แต่ไม่ได้อนุญาตให้ใช้แพ็กเกจ ChatGPT แตะ \"ดำเนินการต่อด้วย ChatGPT\" อีกครั้ง แล้วอนุญาตให้ใช้แพ็กเกจของคุณที่นี่",
   "coachChatgptSignedOut": "ออกจากระบบ ChatGPT แล้ว",
-  "coachChatgptSignOutUnconfirmed": "ออกจากระบบที่นี่แล้ว แต่ ChatGPT ไม่ได้ยืนยัน คุณยังยกเลิกการเชื่อมต่อ OpenStrap ได้ในการตั้งค่า ChatGPT",
+  "coachChatgptSignOutUnconfirmed": "ออกจากระบบที่นี่แล้ว แต่ ChatGPT ไม่ได้ยืนยัน คุณยังยกเลิกการเชื่อมต่อ Poohw ได้ในการตั้งค่า ChatGPT",
   "coachChatgptWelcomeTitle": "คุณกำลังใช้แพ็กเกจ ChatGPT ของคุณ",
   "coachChatgptWelcomeBody": "การใช้งานที่เข้าเกณฑ์ในแอปนี้จะใช้แพ็กเกจ ChatGPT ของคุณ จัดการการใช้งานได้ในการตั้งค่า ChatGPT",
   "coachChatgptGotIt": "เข้าใจแล้ว",
   "coachChatgptUseTitle": "ใช้แพ็กเกจ ChatGPT ของคุณ",
   "coachChatgptUsingTitle": "กำลังใช้แพ็กเกจ ChatGPT ของคุณ",
   "coachChatgptNotAllowedTitle": "ไม่ได้อนุญาตให้ใช้แพ็กเกจ",
-  "coachChatgptBlurb": "ทำคำขอ AI ที่เข้าเกณฑ์ในแอปนี้ด้วยปริมาณการใช้งานที่รวมอยู่ในแพ็กเกจ ChatGPT หรือยอดเครดิตของคุณ OpenStrap ไม่เคยเรียกเก็บเงินสำหรับส่วนนี้",
+  "coachChatgptBlurb": "ทำคำขอ AI ที่เข้าเกณฑ์ในแอปนี้ด้วยปริมาณการใช้งานที่รวมอยู่ในแพ็กเกจ ChatGPT หรือยอดเครดิตของคุณ Poohw ไม่เคยเรียกเก็บเงินสำหรับส่วนนี้",
   "coachChatgptCancelSignIn": "ยกเลิกการลงชื่อเข้าใช้",
   "coachChatgptContinue": "ดำเนินการต่อด้วย ChatGPT",
   "coachChatgptManageUsage": "จัดการการใช้งาน",
@@ -549,7 +549,7 @@
   "@dataImportFile": {
     "description": "Row title."
   },
-  "dataImportFileSub": "ข้อมูลสำรอง OpenStrap, CSV บันทึกประจำวัน, ข้อมูลเซ็นเซอร์ดิบ หรือ CSV จากผู้ผลิต จะไม่เขียนทับวันที่สายรัดวัดไว้แล้ว",
+  "dataImportFileSub": "ข้อมูลสำรอง Poohw, CSV บันทึกประจำวัน, ข้อมูลเซ็นเซอร์ดิบ หรือ CSV จากผู้ผลิต จะไม่เขียนทับวันที่สายรัดวัดไว้แล้ว",
   "@dataImportFileSub": {
     "description": "Row sub."
   },
@@ -1007,7 +1007,7 @@
   "devicesFindItByFeel": "หาตำแหน่งจากแรงสั่น",
   "devicesInstallImage": "ติดตั้งอิมเมจ",
   "devicesInstallImageSub": "ใช้ด้วยความเสี่ยงของคุณเอง",
-  "flashWarning": "การติดตั้งอิมเมจที่คุณจัดหามาเองอาจทำให้สายรัดเสียหายถาวร หมดประกัน และใช้งานไม่ได้ และไม่สามารถยกเลิกได้จากแอปนี้ OpenStrap ไม่ได้จัด ตรวจสอบ หรือรับรองอิมเมจใด ๆ และ OpenStrap กับผู้ร่วมพัฒนาไม่รับผิดชอบต่อความสูญเสียหรือความเสียหายใด ๆ คุณทำสิ่งนี้ด้วยความเสี่ยงของคุณเองทั้งหมด",
+  "flashWarning": "การติดตั้งอิมเมจที่คุณจัดหามาเองอาจทำให้สายรัดเสียหายถาวร หมดประกัน และใช้งานไม่ได้ และไม่สามารถยกเลิกได้จากแอปนี้ Poohw ไม่ได้จัด ตรวจสอบ หรือรับรองอิมเมจใด ๆ และ Poohw กับผู้ร่วมพัฒนาไม่รับผิดชอบต่อความสูญเสียหรือความเสียหายใด ๆ คุณทำสิ่งนี้ด้วยความเสี่ยงของคุณเองทั้งหมด",
   "flashAccept": "ฉันเข้าใจและยอมรับความเสี่ยง",
   "flashFileInfo": "{name}\n{bytes} ไบต์\nsha256 {sha}",
   "flashChoose": "เลือกไฟล์อิมเมจ",
@@ -1478,7 +1478,7 @@
   "@welcomeBringMyHistoryFirst": {
     "description": "Button label: idle."
   },
-  "welcomeImportFooterNote": "ไฟล์เซ็นเซอร์ ข้อมูลสำรอง OpenStrap หรือ CSV จากผู้ผลิต วันที่นำเข้าช่วยสร้างช่วงปกติของคุณ และไม่เขียนทับวันที่สายรัดวัดไว้แล้ว",
+  "welcomeImportFooterNote": "ไฟล์เซ็นเซอร์ ข้อมูลสำรอง Poohw หรือ CSV จากผู้ผลิต วันที่นำเข้าช่วยสร้างช่วงปกติของคุณ และไม่เขียนทับวันที่สายรัดวัดไว้แล้ว",
   "@welcomeImportFooterNote": {
     "description": "Footer note about imports."
   },
@@ -4550,7 +4550,7 @@
   "@coachNotSetUp": {
     "description": "Coach screen: subtitle shown wherever the coach has no model configured yet"
   },
-  "coachNotSetUpBody": "เลือกโมเดลบนคอมพิวเตอร์ของคุณ หรือผู้ให้บริการที่รองรับ OpenAI โดยใช้คีย์ของคุณเอง ทั้งสองแบบไม่ส่งข้อมูลผ่าน OpenStrap",
+  "coachNotSetUpBody": "เลือกโมเดลบนคอมพิวเตอร์ของคุณ หรือผู้ให้บริการที่รองรับ OpenAI โดยใช้คีย์ของคุณเอง ทั้งสองแบบไม่ส่งข้อมูลผ่าน Poohw",
   "@coachNotSetUpBody": {
     "description": "Coach screen: body text explaining how to set up the coach and its privacy stance"
   },
@@ -9564,7 +9564,7 @@
       }
     }
   },
-  "workoutDeleteBodyOwn": "จะหายไปจาก OpenStrap สำเนาใน {storeName} ถ้ามี จะยังอยู่",
+  "workoutDeleteBodyOwn": "จะหายไปจาก Poohw สำเนาใน {storeName} ถ้ามี จะยังอยู่",
   "@workoutDeleteBodyOwn": {
     "description": "Confirm-delete dialog body for a session this band recorded",
     "placeholders": {
@@ -9573,7 +9573,7 @@
       }
     }
   },
-  "workoutDeleteBodyImported": "จะหายไปจาก OpenStrap และไม่นำเข้าซ้ำ ต้นฉบับใน {storeName} ยังอยู่",
+  "workoutDeleteBodyImported": "จะหายไปจาก Poohw และไม่นำเข้าซ้ำ ต้นฉบับใน {storeName} ยังอยู่",
   "@workoutDeleteBodyImported": {
     "description": "Confirm-delete dialog body for an imported session",
     "placeholders": {
@@ -11535,7 +11535,7 @@
   "@settingsResetPairingKeyWarning": {
     "description": "Warning after reset when a sensor pairing key could not be removed from secure storage"
   },
-  "settingsResetChatGptWarning": "ลบข้อมูลแอปแล้ว แต่การลงชื่อเข้าใช้ ChatGPT อาจยังไม่ถูกลบออกทั้งหมด ให้ยกเลิกการเชื่อมต่อ OpenStrap ในการตั้งค่า ChatGPT เพื่อให้แน่ใจว่าสิทธิ์การเข้าถึงถูกเพิกถอนแล้ว การลบทั้งหมดอีกครั้งจะลองลบเฉพาะสิ่งที่ยังเหลืออยู่ในอุปกรณ์นี้เท่านั้น",
+  "settingsResetChatGptWarning": "ลบข้อมูลแอปแล้ว แต่การลงชื่อเข้าใช้ ChatGPT อาจยังไม่ถูกลบออกทั้งหมด ให้ยกเลิกการเชื่อมต่อ Poohw ในการตั้งค่า ChatGPT เพื่อให้แน่ใจว่าสิทธิ์การเข้าถึงถูกเพิกถอนแล้ว การลบทั้งหมดอีกครั้งจะลองลบเฉพาะสิ่งที่ยังเหลืออยู่ในอุปกรณ์นี้เท่านั้น",
   "@settingsResetChatGptWarning": {
     "description": "Warning after reset when the ChatGPT sign-in may not have been revoked or removed from secure storage"
   },
@@ -12167,11 +12167,11 @@
   "@bandStatusBluetoothDeniedTitle": {
     "description": "BandStatus card title: app-level Bluetooth permission denied"
   },
-  "bandStatusBluetoothDeniedReason": "โทรศัพท์ไม่อนุญาตให้ OpenStrap ใช้ Bluetooth จึงเชื่อมต่อไม่ได้ โปรดอนุญาต Bluetooth ให้ OpenStrap ในการตั้งค่าโทรศัพท์",
+  "bandStatusBluetoothDeniedReason": "โทรศัพท์ไม่อนุญาตให้ Poohw ใช้ Bluetooth จึงเชื่อมต่อไม่ได้ โปรดอนุญาต Bluetooth ให้ Poohw ในการตั้งค่าโทรศัพท์",
   "@bandStatusBluetoothDeniedReason": {
     "description": "BandStatus card body: app-level Bluetooth permission denied"
   },
-  "bandStatusBluetoothDeniedFix": "เปิด การตั้งค่า → OpenStrap แล้วอนุญาต Bluetooth",
+  "bandStatusBluetoothDeniedFix": "เปิด การตั้งค่า → Poohw แล้วอนุญาต Bluetooth",
   "@bandStatusBluetoothDeniedFix": {
     "description": "BandStatus fix action: app-level Bluetooth permission denied"
   },
@@ -12448,7 +12448,7 @@
   "@nudgeDiscordTitle": {
     "description": "Title of the Home nudge card inviting the user to join Discord."
   },
-  "nudgeDiscordBody": "ผู้ใช้ OpenStrap พูดคุยกันบน Discord ทั้งบั๊ก ไอเดีย และคนที่ใช้สายรัดแบบเดียวกับคุณ",
+  "nudgeDiscordBody": "ผู้ใช้ Poohw พูดคุยกันบน Discord ทั้งบั๊ก ไอเดีย และคนที่ใช้สายรัดแบบเดียวกับคุณ",
   "@nudgeDiscordBody": {
     "description": "Body of the Home nudge card inviting the user to join Discord."
   },
@@ -12456,7 +12456,7 @@
   "@nudgeDiscordCta": {
     "description": "CTA button label of the Home nudge card inviting the user to join Discord."
   },
-  "nudgeDonateTitle": "ชอบ OpenStrap ไหม?",
+  "nudgeDonateTitle": "ชอบ Poohw ไหม?",
   "@nudgeDonateTitle": {
     "description": "Title of the Home nudge card inviting the user to sponsor the project."
   },
@@ -13565,7 +13565,7 @@
   "@supplementALowConfidenceOverlayA9fbabe": {
     "description": "Presentation-only text for existing interface, exports or notifications."
   },
-  "supplementAMinuteOfNotesTonightac2cf6": "จดบันทึกสักนาทีคืนนี้ ช่วยให้ OpenStrap เรียนรู้สิ่งที่สัมพันธ์กับการฟื้นตัวของคุณจริง ๆ",
+  "supplementAMinuteOfNotesTonightac2cf6": "จดบันทึกสักนาทีคืนนี้ ช่วยให้ Poohw เรียนรู้สิ่งที่สัมพันธ์กับการฟื้นตัวของคุณจริง ๆ",
   "@supplementAMinuteOfNotesTonightac2cf6": {
     "description": "Presentation-only text for existing interface, exports or notifications."
   },
@@ -14429,7 +14429,7 @@
   "@supplementG54fd17": {
     "description": "Presentation-only text for existing interface, exports or notifications."
   },
-  "supplementIOSCanOnlyShowThe2139b2": "iOS แสดงหน้าต่างจับคู่ได้เฉพาะก่อนแอปใช้ Bluetooth ปิด OpenStrap ให้สนิทแล้วเปิดใหม่เพื่อแสดงหน้าต่างนี้",
+  "supplementIOSCanOnlyShowThe2139b2": "iOS แสดงหน้าต่างจับคู่ได้เฉพาะก่อนแอปใช้ Bluetooth ปิด Poohw ให้สนิทแล้วเปิดใหม่เพื่อแสดงหน้าต่างนี้",
   "@supplementIOSCanOnlyShowThe2139b2": {
     "description": "Presentation-only text for existing interface, exports or notifications."
   },
@@ -15286,7 +15286,7 @@
   "@devicePickerBlurbMiscale2": {
     "description": "Device picker blurb under this device category."
   },
-  "iosUninstallUnpairsWarning": "บน iOS การลบ OpenStrap จะยกเลิกการจับคู่สายรัดและเซ็นเซอร์ทั้งหมดที่จับคู่ที่นี่ออกจากโทรศัพท์ด้วย แอปอื่นรวมถึงแอปผู้ผลิตจะสูญเสียการจับคู่เหล่านั้นเช่นกัน",
+  "iosUninstallUnpairsWarning": "บน iOS การลบ Poohw จะยกเลิกการจับคู่สายรัดและเซ็นเซอร์ทั้งหมดที่จับคู่ที่นี่ออกจากโทรศัพท์ด้วย แอปอื่นรวมถึงแอปผู้ผลิตจะสูญเสียการจับคู่เหล่านั้นเช่นกัน",
   "@iosUninstallUnpairsWarning": {
     "description": "iOS only: AccessorySetupKit pairings are removed by iOS for all apps when OpenStrap is deleted."
   },
@@ -16547,8 +16547,8 @@
   "strengthDelete": "ลบ",
   "strengthSaveFailed": "ไม่สามารถบันทึกการเปลี่ยนแปลงได้",
   "whoopFirmwareWarningTitle": "ผู้ใช้ WHOOP: อย่าเชื่อมต่อกับแอป WHOOP อีก",
-  "whoopFirmwareWarningAction": "หากคุณใช้ OpenStrap หรือแอปโอเพนซอร์สอื่น หรือวางแผนจะเปลี่ยนไปใช้ในภายหลัง อย่าเชื่อมต่อสายรัดกับแอป WHOOP อย่างเป็นทางการอีก แอปอาจติดตั้งอัปเดตเฟิร์มแวร์โดยอัตโนมัติ ให้ถอนการติดตั้งหรือปิดใช้งานแอป WHOOP เพื่อไม่ให้แอปอัปเดตสายรัดของคุณ",
-  "whoopFirmwareWarningDetails": "มีรายงานเกี่ยวกับเฟิร์มแวร์ WHOOP 5.0 / MG เวอร์ชัน 50.43.1.0 และ 50.43.2.0 ว่าเข้าถึงข้อมูลไม่ได้ บลูทูธอาจยังเชื่อมต่อได้ OpenStrap ไม่สามารถออกโทเค็นสมาชิกที่ WHOOP ลงนามซึ่งจำเป็นต่อการปลดล็อกสายรัดที่ได้รับผลกระทบ เรากำลังหาทางแก้ไข แต่ยังไม่มีวิธีแก้ในตอนนี้",
+  "whoopFirmwareWarningAction": "หากคุณใช้ Poohw หรือแอปโอเพนซอร์สอื่น หรือวางแผนจะเปลี่ยนไปใช้ในภายหลัง อย่าเชื่อมต่อสายรัดกับแอป WHOOP อย่างเป็นทางการอีก แอปอาจติดตั้งอัปเดตเฟิร์มแวร์โดยอัตโนมัติ ให้ถอนการติดตั้งหรือปิดใช้งานแอป WHOOP เพื่อไม่ให้แอปอัปเดตสายรัดของคุณ",
+  "whoopFirmwareWarningDetails": "มีรายงานเกี่ยวกับเฟิร์มแวร์ WHOOP 5.0 / MG เวอร์ชัน 50.43.1.0 และ 50.43.2.0 ว่าเข้าถึงข้อมูลไม่ได้ บลูทูธอาจยังเชื่อมต่อได้ Poohw ไม่สามารถออกโทเค็นสมาชิกที่ WHOOP ลงนามซึ่งจำเป็นต่อการปลดล็อกสายรัดที่ได้รับผลกระทบ เรากำลังหาทางแก้ไข แต่ยังไม่มีวิธีแก้ในตอนนี้",
   "napAutoLogTitle": "บันทึกการงีบที่ชัดเจนโดยอัตโนมัติ",
   "napAutoLogSub": "การงีบที่ตรวจพบและมีหลักฐานชัดเจนจะถูกเพิ่มโดยไม่ถาม คุณยังแก้ไขหรือลบได้",
   "napAutoLogSaveFailed": "บันทึกการตั้งค่าไม่สำเร็จ ลองอีกครั้ง",
@@ -16562,7 +16562,7 @@
     }
   },
   "bandStatusFirmwareLockedTitle": "เฟิร์มแวร์ของสายรัดน่าจะกำลังกักข้อมูลไว้",
-  "bandStatusFirmwareLockedReason": "สายรัดนี้ใช้เฟิร์มแวร์ WHOOP 50.43 ซึ่งอาจเชื่อมต่อและตอบสนองแอปได้ แต่อาจไม่ส่งข้อมูลที่บันทึกไว้หรืออัตราการเต้นของหัวใจแบบสด จนกว่าจะมีโทเค็นสมาชิกที่ WHOOP ลงนามอยู่บนสายรัด นี่อาจเป็นสาเหตุหนึ่งที่ไม่มีข้อมูลเข้ามา OpenStrap ไม่สามารถออกโทเค็นนั้นได้ ข้อมูลทั้งหมดที่บันทึกไว้ที่นี่แล้วยังปลอดภัย",
+  "bandStatusFirmwareLockedReason": "สายรัดนี้ใช้เฟิร์มแวร์ WHOOP 50.43 ซึ่งอาจเชื่อมต่อและตอบสนองแอปได้ แต่อาจไม่ส่งข้อมูลที่บันทึกไว้หรืออัตราการเต้นของหัวใจแบบสด จนกว่าจะมีโทเค็นสมาชิกที่ WHOOP ลงนามอยู่บนสายรัด นี่อาจเป็นสาเหตุหนึ่งที่ไม่มีข้อมูลเข้ามา Poohw ไม่สามารถออกโทเค็นนั้นได้ ข้อมูลทั้งหมดที่บันทึกไว้ที่นี่แล้วยังปลอดภัย",
   "bandStatusFirmwareLockedFix": "หากเป็นที่เฟิร์มแวร์ แอปแก้ไขเรื่องนี้ไม่ได้ และข้อความนี้จะหายไปเองเมื่อสายรัดส่งข้อมูลที่บันทึกไว้อีกครั้ง",
   "pairResetWhoop5Step1": "ถอดสายรัดออกจากข้อมือ แล้วรอจนไฟสีเขียวดับ",
   "@pairResetWhoop5Step1": {
@@ -17258,7 +17258,7 @@
   "helpAllGuides": "คู่มือทั้งหมด",
   "helpTopicEmpty": "ยังไม่มีคู่มือสำหรับแท็บนี้",
   "importSourceEncryptedBackup": "ข้อมูลสำรองที่เข้ารหัส",
-  "importSourceOpenStrapBackup": "ข้อมูลสำรอง OpenStrap",
+  "importSourceOpenStrapBackup": "ข้อมูลสำรอง Poohw / OpenStrap",
   "importSourceRawSensor": "ไฟล์ส่งออกข้อมูลดิบจากเซ็นเซอร์",
   "importSourceVendorCsv": "ไฟล์ CSV ที่ส่งออกจากผู้ผลิต",
   "importSourceJournalCsv": "CSV บันทึกประจำวัน",
@@ -17324,7 +17324,7 @@
       }
     }
   },
-  "notifSyncStaleBody": "ไม่มีข้อมูลใหม่มาประมาณ {hours} ชั่วโมงแล้ว เปิด OpenStrap เพื่อเชื่อมต่อใหม่ การซิงค์เบื้องหลังอาจหยุดทำงาน",
+  "notifSyncStaleBody": "ไม่มีข้อมูลใหม่มาประมาณ {hours} ชั่วโมงแล้ว เปิด Poohw เพื่อเชื่อมต่อใหม่ การซิงค์เบื้องหลังอาจหยุดทำงาน",
   "@notifSyncStaleBody": {
     "description": "OS notification body when the band has not synced for several hours.",
     "placeholders": {

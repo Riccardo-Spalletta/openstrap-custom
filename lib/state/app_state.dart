@@ -3902,7 +3902,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _log(String line) {
-    debugPrint('[OpenStrap] $line');
+    debugPrint('[Poohw] $line');
     FileLog.write(line);
     logLines.insert(0, line);
     if (logLines.length > 200) logLines.removeLast();

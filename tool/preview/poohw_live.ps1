@@ -92,7 +92,7 @@ function Ensure-ReadyDevice {
     return $ready[$idx].Serial
 }
 
-function Find-OpenStrapPackage {
+function Find-PoohwPackage {
     param(
         [string]$AdbExe,
         [string]$Serial
@@ -115,15 +115,15 @@ function Start-AppVirtualDisplay {
     $serial = Ensure-ReadyDevice -AdbExe $AdbExe
     if (-not $serial) { return }
 
-    $pkg = Find-OpenStrapPackage -AdbExe $AdbExe -Serial $serial
+    $pkg = Find-PoohwPackage -AdbExe $AdbExe -Serial $serial
     if (-not $pkg) {
-        Write-Host "[!] App OpenStrap non trovata sul telefono: avvio mirroring normale dello schermo." -ForegroundColor Yellow
+        Write-Host "[!] App Poohw non trovata sul telefono: avvio mirroring normale dello schermo." -ForegroundColor Yellow
         Start-FullMirror -ScrcpyExe $ScrcpyExe -AdbExe $AdbExe -Serial $serial
         return
     }
 
     Write-Host ""
-    Write-Host "[OK] Avvio finestra dedicata OpenStrap ($pkg) su $serial..." -ForegroundColor Green
+    Write-Host "[OK] Avvio finestra dedicata Poohw ($pkg) su $serial..." -ForegroundColor Green
     Write-Host "     (Puoi continuare a usare il telefono o spegnere lo schermo!)" -ForegroundColor DarkGray
 
     $argsList = @(
@@ -131,7 +131,7 @@ function Start-AppVirtualDisplay {
         "--new-display=1080x2340/420",
         "--start-app=$pkg",
         "--no-audio",
-        "--window-title=OpenStrap Live"
+        "--window-title=Poohw Live"
     )
 
     & $ScrcpyExe @argsList
@@ -149,20 +149,20 @@ function Start-FullMirror {
         if (-not $Serial) { return }
     }
 
-    $pkg = Find-OpenStrapPackage -AdbExe $AdbExe -Serial $Serial
+    $pkg = Find-PoohwPackage -AdbExe $AdbExe -Serial $Serial
     $argsList = @(
         "-s", $Serial,
         "-m", "1080",
         "--stay-awake",
         "--no-audio",
-        "--window-title=OpenStrap Live"
+        "--window-title=Poohw Live"
     )
     if ($TurnScreenOff) {
         $argsList += "--turn-screen-off"
     }
     if ($pkg) {
         $argsList += "--start-app=$pkg"
-        Write-Host "[OK] Avvio mirroring live + apertura OpenStrap ($pkg) su $Serial..." -ForegroundColor Green
+        Write-Host "[OK] Avvio mirroring live + apertura Poohw ($pkg) su $Serial..." -ForegroundColor Green
     } else {
         Write-Host "[OK] Avvio mirroring live su $Serial..." -ForegroundColor Green
     }
@@ -175,7 +175,7 @@ function Start-WifiFromUsb {
     $serial = Ensure-ReadyDevice -AdbExe $AdbExe
     if (-not $serial) { return }
 
-    $pkg = Find-OpenStrapPackage -AdbExe $AdbExe -Serial $serial
+    $pkg = Find-PoohwPackage -AdbExe $AdbExe -Serial $serial
     Write-Host ""
     Write-Host "[OK] Passo automaticamente il telefono in modalita Wi-Fi (--tcpip)..." -ForegroundColor Green
     Write-Host "     Appena si apre la finestra puoi staccare il cavo USB (stessa rete Wi-Fi del PC)." -ForegroundColor Cyan
@@ -185,7 +185,7 @@ function Start-WifiFromUsb {
         "-m", "1080",
         "--stay-awake",
         "--no-audio",
-        "--window-title=OpenStrap Live (Wi-Fi)"
+        "--window-title=Poohw Live (Wi-Fi)"
     )
     if ($pkg) {
         $argsList += "--start-app=$pkg"
@@ -230,7 +230,7 @@ function Start-WifiWirelessDebug {
         return
     }
 
-    $launchChoice = Read-Host "Aprire solo la finestra OpenStrap (1) o mirroring schermo intero (2)? [1]"
+    $launchChoice = Read-Host "Aprire solo la finestra Poohw (1) o mirroring schermo intero (2)? [1]"
     if ($launchChoice -eq "2") {
         Start-FullMirror -ScrcpyExe $ScrcpyExe -AdbExe $AdbExe -Serial $connAddr
     } else {
@@ -241,16 +241,22 @@ function Start-WifiWirelessDebug {
 function Install-LocalApk {
     param([string]$AdbExe)
     $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-    $apkPath = Join-Path $repoRoot "openstrap-custom-arm64.apk"
+    $apkPath = Join-Path $repoRoot "poohw-arm64.apk"
     if (-not (Test-Path $apkPath)) {
-        Write-Host "[!] APK non trovato in: $apkPath" -ForegroundColor Red
-        return
+        $fallback = Join-Path $repoRoot "openstrap-custom-arm64.apk"
+        if (Test-Path $fallback) {
+            $apkPath = $fallback
+        } else {
+            Write-Host "[!] APK non trovato in: $apkPath" -ForegroundColor Red
+            return
+        }
     }
 
     $serial = Ensure-ReadyDevice -AdbExe $AdbExe
     if (-not $serial) { return }
 
-    Write-Host "[OK] Installazione / aggiornamento di openstrap-custom-arm64.apk su $serial..." -ForegroundColor Green
+    $apkName = Split-Path -Leaf $apkPath
+    Write-Host "[OK] Installazione / aggiornamento di $apkName su $serial..." -ForegroundColor Green
     & $AdbExe -s $serial install -r $apkPath
 }
 
@@ -267,7 +273,7 @@ try {
     }
 
     Write-Host "==================================================" -ForegroundColor Cyan
-    Write-Host "       OpenStrap Live Preview su PC (scrcpy)      " -ForegroundColor Cyan
+    Write-Host "        Poohw Live Preview su PC (scrcpy)         " -ForegroundColor Cyan
     Write-Host "==================================================" -ForegroundColor Cyan
     $devs = @(Get-AdbDevices -AdbExe $adbExe)
     if ($devs.Count -gt 0) {
@@ -277,11 +283,11 @@ try {
         Write-Host "Dispositivi rilevati: nessuno (collega USB o usa Wi-Fi)" -ForegroundColor Yellow
     }
     Write-Host ""
-    Write-Host "  [1] Solo finestra OpenStrap (display virtuale, telefono libero)"
+    Write-Host "  [1] Solo finestra Poohw (display virtuale, telefono libero)"
     Write-Host "  [2] Mirroring schermo intero del telefono (USB o Wi-Fi attivo)"
     Write-Host "  [3] Passa da USB a Wi-Fi (colleghi 1 volta via cavo, poi lo stacchi)"
     Write-Host "  [4] Connetti 100% Wi-Fi senza cavo (Android 11+ Debug Wireless)"
-    Write-Host "  [5] Installa/Aggiorna openstrap-custom-arm64.apk sul telefono"
+    Write-Host "  [5] Installa/Aggiorna poohw-arm64.apk sul telefono"
     Write-Host "  [Q] Esci"
     Write-Host ""
 

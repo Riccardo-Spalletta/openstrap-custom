@@ -13,7 +13,7 @@ String uiText(BuildContext context, String text) =>
 /// Appended to pairing and unpair/reset copy so nobody learns it afterwards.
 String withIosUninstallWarning(BuildContext context, String body) =>
     defaultTargetPlatform == TargetPlatform.iOS
-        ? '$body\n\n${AppLocalizations.of(context)?.iosUninstallUnpairsWarning ?? "On iOS, deleting OpenStrap also unpairs every band and sensor paired here from the phone, so other apps, including the maker's own, lose them too."}'
+        ? '$body\n\n${AppLocalizations.of(context)?.iosUninstallUnpairsWarning ?? "On iOS, deleting Poohw also unpairs every band and sensor paired here from the phone, so other apps, including the maker's own, lose them too."}'
         : body;
 
 String journalTagText(BuildContext context, String tag) =>
@@ -135,7 +135,7 @@ String localizedNotificationText(AppLocalizations? l, String text) {
         : l.notifLookbackRhrLowerBody(bpm);
   }
   final stale = RegExp(
-    r'^No new data for about (\d+) hours\. Open OpenStrap to reconnect — background sync may have stalled\.$',
+    r'^No new data for about (\d+) hours\. Open Poohw to reconnect — background sync may have stalled\.$',
   ).firstMatch(text);
   if (stale != null) {
     return l.notifSyncStaleBody(int.parse(stale[1]!));
@@ -174,7 +174,7 @@ String localizedText(AppLocalizations? l, String text) {
       l.coachChatgptSharingNotAllowed,
     "Signed out of ChatGPT." =>
       l.coachChatgptSignedOut,
-    "Signed out here, but ChatGPT did not confirm it. You can also disconnect OpenStrap in ChatGPT settings." =>
+    "Signed out here, but ChatGPT did not confirm it. You can also disconnect Poohw in ChatGPT settings." =>
       l.coachChatgptSignOutUnconfirmed,
     "You’re using your ChatGPT plan" =>
       l.coachChatgptWelcomeTitle,
@@ -188,7 +188,7 @@ String localizedText(AppLocalizations? l, String text) {
       l.coachChatgptUsingTitle,
     "Plan usage not allowed" =>
       l.coachChatgptNotAllowedTitle,
-    "Complete eligible AI requests in this app with usage included in your ChatGPT plan or credits balance. OpenStrap never charges for this." =>
+    "Complete eligible AI requests in this app with usage included in your ChatGPT plan or credits balance. Poohw never charges for this." =>
       l.coachChatgptBlurb,
     "Cancel sign-in" =>
       l.coachChatgptCancelSignIn,
@@ -304,7 +304,7 @@ String localizedText(AppLocalizations? l, String text) {
       l.supplementALocalModelCanTake62d4a8,
     "A low-confidence overlay: a wrist sensor cannot see slow-wave activity, so deep sleep here is heart-rate flatness inside NREM." =>
       l.supplementALowConfidenceOverlayA9fbabe,
-    "A minute of notes tonight teaches OpenStrap what actually moves your recovery." =>
+    "A minute of notes tonight teaches Poohw what actually moves your recovery." =>
       l.supplementAMinuteOfNotesTonightac2cf6,
     "A possible nap is ready to review." =>
       l.supplementAPossibleNapIsReady84b3cf,
@@ -655,7 +655,7 @@ String localizedText(AppLocalizations? l, String text) {
     "every day" => l.supplementEveryDaya3fd74,
     "figure" => l.supplementFiguref85bdc,
     "g" => l.supplementG54fd17,
-    "iOS shows the pairing sheet only before the app has used Bluetooth. Close OpenStrap completely, then reopen it to see the sheet." =>
+    "iOS shows the pairing sheet only before the app has used Bluetooth. Close Poohw completely, then reopen it to see the sheet." =>
       l.supplementIOSCanOnlyShowThe2139b2,
     "kcal" => l.supplementKcal72037b,
     "kg" => l.supplementKg138984,

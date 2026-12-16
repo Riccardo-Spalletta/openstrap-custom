@@ -26,9 +26,11 @@ import '../../data/local_repository.dart';
 import '../../l10n/app_localizations.dart';
 import '../../l10n/decimal_text.dart';
 import '../../state/app_state.dart';
+import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/locale_controller.dart';
 import '../../state/prefs.dart';
 import '../../models/metric.dart';
+import '../profile/alarm.dart' show AlarmArmState, AlarmScreen, alarmArmOf;
 import '../profile/devices.dart' show DeviceFilter;
 import '../profile/profile.dart' show ProfileAvatar;
 import '../ui2.dart';
@@ -498,7 +500,14 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
   /// The pushed screen's scaffold, or the tab's own header and footer.
   Widget _frame(BuildContext c, String title, List<Widget> body,
       {String sub = ''}) {
-    if (!widget.embedded) return detailScaffold(c, title, body, sub: sub);
+    if (!widget.embedded) {
+      return detailScaffold(
+        c,
+        title,
+        [const _SleepAlarmButton(), const SizedBox(height: S.x3), ...body],
+        sub: sub,
+      );
+    }
     final p = P.of(c);
     return RefreshIndicator(
       onRefresh: _load,
@@ -513,6 +522,8 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
               padding: const EdgeInsets.only(left: S.x1, bottom: S.x2),
               child: Text(sub, style: F.over.copyWith(color: p.ink3)),
             ),
+          const _SleepAlarmButton(),
+          const SizedBox(height: S.x3),
           ...body,
           // Not under a read error: `_d` may still be the latest night while
           // the asked-for one failed.
@@ -2693,6 +2704,97 @@ class _Strip extends StatelessWidget {
             ]),
           );
         },
+      ),
+    );
+  }
+}
+
+/// Top quick-access button on the Sleep screen to view and manage band alarms
+/// without scrolling to the bottom of the tab.
+class _SleepAlarmButton extends StatelessWidget {
+  const _SleepAlarmButton();
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final l = AppLocalizations.of(c);
+    AppState? app;
+    try {
+      app = c.watch<AppState>();
+    } catch (_) {}
+
+    final (at, armState) =
+        app == null ? (null, AlarmArmState.none) : alarmArmOf(app);
+    final enabledCount = app?.bandAlarms.where((a) => a.enabled).length ?? 0;
+    final now = DateTime.now();
+    final upcoming = at != null && at.isAfter(now);
+
+    final Color accent;
+    if (upcoming && armState == AlarmArmState.confirmed) {
+      accent = C.green;
+    } else if (upcoming && armState == AlarmArmState.pending) {
+      accent = C.blue;
+    } else if (upcoming) {
+      accent = C.orange;
+    } else {
+      accent = C.domSleep;
+    }
+
+    final title = l?.alarmNavTitle ?? 'Alarm';
+    final String sub;
+    if (upcoming) {
+      final isToday =
+          at.year == now.year && at.month == now.month && at.day == now.day;
+      final dayPart = isToday
+          ? (l?.healthToday ?? 'Today')
+          : weekdayShortName(at.weekday, l);
+      final timePart = formatClockOf(at);
+      final extra = enabledCount > 1 ? ' · +${enabledCount - 1}' : '';
+      sub = '$dayPart $timePart$extra';
+    } else {
+      sub = l?.alarmSetAnAlarm ?? 'Set an alarm';
+    }
+
+    return Surface(
+      pad: const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x3),
+      onTap: () => go(c, const AlarmScreen()),
+      semanticLabel: '$title. $sub',
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: p.wash(accent),
+              borderRadius: R.rSm,
+            ),
+            child: Icon(LucideIcons.alarmClock, size: 18, color: p.on(accent)),
+          ),
+          const SizedBox(width: S.x3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: F.body.copyWith(
+                    color: p.ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  sub,
+                  style: F.cap.copyWith(
+                    color: upcoming ? p.on(accent) : p.ink3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: S.x2),
+          Icon(LucideIcons.chevronRight, size: 18, color: p.ink3),
+        ],
       ),
     );
   }

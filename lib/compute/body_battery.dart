@@ -472,6 +472,15 @@ BodyBatteryReading _computeCore({
 /// A single minute-resolution Body Battery point within a calendar day (`0..1439`).
 typedef MinuteBatteryPoint = ({int minuteOfDay, int value});
 
+/// Normalized sleep stage at a given minute of the night, used to modulate
+/// overnight Body Battery recharge speed.
+enum BatterySleepStage {
+  deep,
+  rem,
+  light,
+  awake,
+}
+
 /// Activity / sleep / nap period projected onto `[0, 1440]` minutes for curve synthesis.
 class BodyBatteryPeriod {
   final int startMin;
@@ -491,26 +500,220 @@ class BodyBatteryPeriod {
   bool contains(int minute) => minute >= startMin && minute <= endMin;
 }
 
-/// Builds a minute-by-minute Body Battery trajectory (`5..100`) across the day,
-/// coherent with [reading]'s morning charge, total drain, nap recovery, and
-/// final [BodyBatteryReading.score].
+/// Parses `getDaySleepV2(day)['hypnogram']` (`[{t, stage}]` segment boundaries)
+/// into a per-minute map (`0..1439`) clipped to `[dayStartSec, dayEndSec)`.
+Map<int, BatterySleepStage> parseSleepStagesByMinute(
+  Object? rawHypnogram, {
+  required int dayStartSec,
+  required int dayEndSec,
+}) {
+  if (rawHypnogram is! List || rawHypnogram.isEmpty || dayEndSec <= dayStartSec) {
+    return const {};
+  }
+  final pts = <({int ts, BatterySleepStage stage})>[];
+  for (final item in rawHypnogram) {
+    if (item is! Map) continue;
+    final t = item['t'];
+    final rawStage = item['stage']?.toString().toLowerCase().trim();
+    if (t is! num || rawStage == null) continue;
+    final stage = switch (rawStage) {
+      'deep' => BatterySleepStage.deep,
+      'rem' => BatterySleepStage.rem,
+      'light' || 'nrem' => BatterySleepStage.light,
+      'wake' || 'awake' => BatterySleepStage.awake,
+      _ => null,
+    };
+    if (stage != null) pts.add((ts: t.toInt(), stage: stage));
+  }
+  if (pts.isEmpty) return const {};
+  pts.sort((a, b) => a.ts.compareTo(b.ts));
+
+  final out = <int, BatterySleepStage>{};
+  for (var i = 0; i < pts.length; i++) {
+    final startTs = pts[i].ts;
+    final endTs = i + 1 < pts.length ? pts[i + 1].ts : startTs + 60;
+    if (endTs <= dayStartSec || startTs >= dayEndSec || endTs <= startTs) {
+      continue;
+    }
+    final sMin = ((startTs - dayStartSec) / 60).floor().clamp(0, 1439);
+    final eMin = ((endTs - dayStartSec) / 60).ceil().clamp(0, 1440);
+    for (var m = sMin; m < eMin && m <= 1439; m++) {
+      out[m] = pts[i].stage;
+    }
+  }
+  return out;
+}
+
+/// Parses `getDayStrain(day)['curve']` (`[{t, v}]`) into a per-minute map of
+/// cumulative daily strain (`0..21`) within `[dayStartSec, dayEndSec)`.
+Map<int, double> parseStrainCurveByMinute(
+  Object? rawCurve, {
+  required int dayStartSec,
+  required int dayEndSec,
+}) {
+  if (rawCurve is! List || rawCurve.isEmpty || dayEndSec <= dayStartSec) {
+    return const {};
+  }
+  final out = <int, double>{};
+  for (final item in rawCurve) {
+    if (item is! Map) continue;
+    final t = item['t'];
+    final v = item['v'];
+    if (t is! num || v is! num) continue;
+    final ts = t.toInt();
+    if (ts < dayStartSec || ts >= dayEndSec) continue;
+    final mod = ((ts - dayStartSec) ~/ 60).clamp(0, 1439);
+    final val = v.toDouble();
+    if (val.isFinite) out[mod] = val.clamp(0.0, 21.0);
+  }
+  return out;
+}
+
+/// Parses `getDayStrain(day)['zone_timeline']` (`[{t, z}]`) into a per-minute
+/// map of HR zone (`0..5`) within `[dayStartSec, dayEndSec)`.
+Map<int, int> parseZoneTimelineByMinute(
+  Object? rawZones, {
+  required int dayStartSec,
+  required int dayEndSec,
+}) {
+  if (rawZones is! List || rawZones.isEmpty || dayEndSec <= dayStartSec) {
+    return const {};
+  }
+  final out = <int, int>{};
+  for (final item in rawZones) {
+    if (item is! Map) continue;
+    final t = item['t'];
+    final z = item['z'];
+    if (t is! num || z is! num) continue;
+    final ts = t.toInt();
+    if (ts < dayStartSec || ts >= dayEndSec) continue;
+    final mod = ((ts - dayStartSec) ~/ 60).clamp(0, 1439);
+    out[mod] = z.toInt().clamp(0, 5);
+  }
+  return out;
+}
+
+double _sleepMinuteScore({
+  required BatterySleepStage? stage,
+  required int? bpm,
+  required double rhr,
+  required double progress,
+}) {
+  // 1. Base restoration rate by real sleep stage (hypnogram).
+  var rate = switch (stage) {
+    BatterySleepStage.deep => 2.20,
+    BatterySleepStage.rem => 1.50,
+    BatterySleepStage.light => 0.85,
+    BatterySleepStage.awake => -0.25,
+    null => 1.15 - 0.35 * progress, // mild front-load when stages are unavailable
+  };
+
+  // 2. Modulate by real nocturnal heart rate vs personal resting HR:
+  //    low nocturnal HR amplifies parasympathetic recovery; elevated HR
+  //    (restlessness, digestion, stress, alcohol) dampens recovery.
+  if (bpm != null) {
+    final delta = bpm - rhr;
+    if (rate > 0) {
+      if (delta <= 2) {
+        rate *= 1.25;
+      } else if (delta <= 8) {
+        rate *= 1.05;
+      } else if (delta <= 14) {
+        rate *= 0.80;
+      } else if (delta <= 22) {
+        rate *= 0.45;
+      } else {
+        // Very elevated HR during sleep behaves like restless/awake time.
+        rate = -0.10;
+      }
+    } else if (delta > 16) {
+      rate -= 0.15;
+    }
+  }
+  return rate;
+}
+
+double _basalAwakeWeight({required int? bpm, required double rhr}) {
+  if (bpm == null) return 0.90;
+  final delta = bpm - rhr;
+  if (delta <= 8) return 0.35; // genuine quiet rest / sofa
+  if (delta <= 16) return 0.85; // normal light sitting/standing
+  if (delta <= 26) return 1.45; // active moving / mild physiological stress
+  return (1.45 + (delta - 26) / 18.0).clamp(1.45, 2.80);
+}
+
+double _effortStrainWeight({
+  required double deltaStrain,
+  required int? zone,
+  required int? bpm,
+  required double rhr,
+  required bool isWorkout,
+}) {
+  var w = 0.0;
+  // Direct measured Banister strain increment at this exact minute.
+  if (deltaStrain > 0) {
+    w += deltaStrain * 25.0;
+  }
+  // Real HR zone expenditure (Z1..Z5).
+  const zoneWeights = [0.0, 1.2, 2.8, 5.0, 7.8, 11.0];
+  if (zone != null && zone >= 1 && zone <= 5) {
+    w += zoneWeights[zone];
+  }
+  // Elevated HR above resting baseline (catches stress/stairs/brisk walking).
+  if (bpm != null && bpm > rhr + 15) {
+    w += ((bpm - rhr - 15) / 18.0).clamp(0.0, 4.5);
+  }
+  // Confirmed workout band ensures clear drop even across brief HR gaps.
+  if (isWorkout) {
+    w = w < 2.4 ? 2.4 : w + 1.4;
+  }
+  return w;
+}
+
+/// Builds a physiological minute-by-minute Body Battery trajectory (`5..100`)
+/// coherent with [reading]'s morning charge, post-wake strain drain, awake
+/// drain, nap recovery, and final [BodyBatteryReading.score].
 ///
-/// - Recharges smoothly during main sleep up to `reading.morningCharge`.
-/// - Drains proportionally faster during logged workouts and elevated-HR
-///   minutes (using [hrByMinute] vs [restingHr]).
-/// - Recovers gently during daytime naps.
+/// - **Sleep:** rises according to real sleep quality — Deep (+2.2×) and REM
+///   (+1.5×) recharge fastest, Light (+0.85×) steady, Awake dips/plateaus
+///   (-0.25×), all modulated by nocturnal HR vs [restingHr].
+/// - **Daytime:** separates basal awake/stress drain from cardiovascular
+///   effort drain using real [strainByMinute] deltas, [zoneByMinute] (Z1–Z5),
+///   confirmed workouts, and elevated HR vs [restingHr], so calm rest stays
+///   nearly flat while workouts and high-effort periods drop visibly right
+///   where they happen.
+/// - **Naps:** recover [BodyBatteryReading.napRecovery] smoothly across nap
+///   minutes, amplified by low resting HR.
 /// - Returns an empty list when [reading.isEmpty] is true (honest empty state).
 List<MinuteBatteryPoint> computeBodyBatteryCurve({
   required BodyBatteryReading reading,
   Map<int, int> hrByMinute = const {},
   int? restingHr,
   List<BodyBatteryPeriod> periods = const [],
+  Map<int, BatterySleepStage> sleepStageByMinute = const {},
+  Map<int, double> strainByMinute = const {},
+  Map<int, int> zoneByMinute = const {},
   int? maxMinute,
 }) {
   if (reading.isEmpty) return const [];
   final endMin = (maxMinute ?? 1439).clamp(0, 1439);
   final morning = reading.morningCharge!.toDouble();
   final finalScore = reading.score!;
+
+  // Precompute per-minute positive strain increments from the cumulative curve.
+  final deltaStrainByMin = List<double>.filled(endMin + 1, 0.0);
+  if (strainByMinute.isNotEmpty) {
+    double? lastS;
+    for (var m = 0; m <= endMin; m++) {
+      final s = strainByMinute[m];
+      if (s != null) {
+        if (lastS != null && s > lastS) {
+          deltaStrainByMin[m] = (s - lastS).clamp(0.0, 5.0);
+        }
+        lastS = s;
+      }
+    }
+  }
 
   // Identify main sleep span inside today's [0..endMin], if present.
   int? mainSleepStart;
@@ -540,8 +743,8 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
 
   if (reading.isCarryOver || mainSleepEnd == null) {
     // No main sleep span inside today (e.g. still awake past midnight before
-    // bed, or wake occurred before 00:00). Drain across [0..endMin] so the
-    // curve lands directly on `finalScore`.
+    // bed, or wake occurred before 00:00). Drain across [0..endMin] weighted
+    // by real effort + basal HR so the curve lands directly on `finalScore`.
     final startVal = reading.isCarryOver
         ? (finalScore + (endMin / 60.0) * 2.2)
             .clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble())
@@ -550,12 +753,14 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
     final weights = List<double>.filled(endMin + 1, 0.0);
     var wSum = 0.0;
     for (var m = 1; m <= endMin; m++) {
-      var w = 1.0;
-      if (inWorkout(m)) w += 2.6;
-      final bpm = hrByMinute[m];
-      if (bpm != null && bpm > rhr + 15) {
-        w += ((bpm - rhr - 15) / 25.0).clamp(0.0, 3.5);
-      }
+      final w = _basalAwakeWeight(bpm: hrByMinute[m], rhr: rhr) +
+          _effortStrainWeight(
+            deltaStrain: deltaStrainByMin[m],
+            zone: zoneByMinute[m],
+            bpm: hrByMinute[m],
+            rhr: rhr,
+            isWorkout: inWorkout(m),
+          );
       weights[m] = w;
       wSum += w;
     }
@@ -569,58 +774,144 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
     final sStart = mainSleepStart!;
     final sEnd = mainSleepEnd;
 
-    // 1. Pre-sleep reserve & overnight recharge up to `morningCharge` at `sEnd`.
-    final preSleepStart =
-        (morning - 44.0).clamp(15.0, (morning - 10.0).clamp(15.0, 65.0));
+    // 1. Pre-sleep segment (00:00 -> sStart), weighted by real late-night effort.
+    final preDropEstimate = ((sStart / 60.0) * 1.4 +
+            (reading.preSleepStrain / reading.strainTargetValue) * 18.0)
+        .clamp(0.0, 22.0);
     final preSleepEnd =
-        (preSleepStart - (sStart / 60.0) * 1.4).clamp(10.0, preSleepStart);
-    for (var m = 0; m < sStart; m++) {
-      final t = sStart > 0 ? m / sStart : 0.0;
-      values[m] = preSleepStart + (preSleepEnd - preSleepStart) * t;
-    }
-    final sleepLen = (sEnd - sStart).clamp(1, 1440);
-    for (var m = sStart; m <= sEnd; m++) {
-      final t = ((m - sStart) / sleepLen).clamp(0.0, 1.0);
-      // Smooth ease-out recharge (faster early deep-sleep recharge, tapers near wake).
-      final eased = 1.0 - (1.0 - t) * (1.0 - t);
-      values[m] = preSleepEnd + (morning - preSleepEnd) * eased;
-    }
+        (morning - 46.0).clamp(12.0, (morning - 10.0).clamp(12.0, 58.0));
+    final preSleepStart =
+        (preSleepEnd + preDropEstimate).clamp(preSleepEnd, 85.0);
 
-    // 2. Waking day after `sEnd`: distribute drain (weighted by workouts + HR)
-    // and nap recovery across [sEnd+1 .. endMin].
-    final awakeWeights = <int, double>{};
-    var awakeWeightSum = 0.0;
-    var napMinutesCount = 0;
-    for (var m = sEnd + 1; m <= endMin; m++) {
-      if (inNap(m)) {
-        napMinutesCount++;
-      } else {
-        var w = 1.0;
-        if (inWorkout(m)) w += 2.6;
-        final bpm = hrByMinute[m];
-        if (bpm != null && bpm > rhr + 15) {
-          w += ((bpm - rhr - 15) / 25.0).clamp(0.0, 3.5);
-        }
-        awakeWeights[m] = w;
-        awakeWeightSum += w;
+    if (sStart > 0) {
+      final preW = List<double>.filled(sStart, 0.0);
+      var preSum = 0.0;
+      for (var m = 0; m < sStart; m++) {
+        final w = _basalAwakeWeight(bpm: hrByMinute[m], rhr: rhr) +
+            _effortStrainWeight(
+              deltaStrain: deltaStrainByMin[m],
+              zone: zoneByMinute[m],
+              bpm: hrByMinute[m],
+              rhr: rhr,
+              isWorkout: inWorkout(m),
+            );
+        preW[m] = w;
+        preSum += w;
+      }
+      var cur = preSleepStart;
+      values[0] = cur;
+      for (var m = 1; m < sStart; m++) {
+        if (preSum > 0) cur -= preDropEstimate * (preW[m] / preSum);
+        values[m] = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
       }
     }
 
-    final totalGrossDrain = reading.totalDrain;
-    final totalNapGain = napMinutesCount > 0 ? reading.napRecovery : 0.0;
-    var cur = morning;
+    // 2. Overnight sleep recharge (sStart -> sEnd), driven by real sleep stages
+    //    (Deep / REM / Light / Awake) + nocturnal HR vs resting HR.
+    final sleepLen = (sEnd - sStart).clamp(1, 1440);
+    final rawSteps = List<double>.filled(sleepLen, 0.0);
+    var posSum = 0.0;
+    var negSum = 0.0;
+    for (var i = 0; i < sleepLen; i++) {
+      final m = sStart + i + 1;
+      final score = _sleepMinuteScore(
+        stage: sleepStageByMinute[m] ?? sleepStageByMinute[m - 1],
+        bpm: hrByMinute[m],
+        rhr: rhr,
+        progress: i / sleepLen,
+      );
+      rawSteps[i] = score;
+      if (score >= 0) {
+        posSum += score;
+      } else {
+        negSum += score.abs();
+      }
+    }
+
+    final netTargetGain = (morning - preSleepEnd).clamp(0.0, 95.0);
+    // Awake dips subtract a modest realistic amount (at most 18% of total gain)
+    // and positive sleep stages scale so net gain lands right on `morning` at sEnd.
+    final awakeDropBudget =
+        (negSum * 0.14).clamp(0.0, netTargetGain * 0.18);
+    final grossPosGain = netTargetGain + awakeDropBudget;
+
+    var cur = preSleepEnd;
+    values[sStart] = cur;
+    for (var i = 0; i < sleepLen; i++) {
+      final step = rawSteps[i];
+      if (step >= 0 && posSum > 0) {
+        cur += grossPosGain * (step / posSum);
+      } else if (step < 0 && negSum > 0) {
+        cur -= awakeDropBudget * (step.abs() / negSum);
+      }
+      cur = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
+      values[sStart + i + 1] = cur;
+    }
+    values[sEnd] = morning;
+
+    // 3. Daytime waking curve (sEnd+1 -> endMin):
+    //    - `awakeDrain` distributed gently by basal/stress HR
+    //    - `strainDrain` concentrated on real active effort (Δstrain, Z1-Z5, workouts, high HR)
+    //    - `napRecovery` distributed smoothly across daytime nap minutes
+    final basalWeights = <int, double>{};
+    final effortWeights = <int, double>{};
+    final napWeights = <int, double>{};
+    var basalSum = 0.0;
+    var effortSum = 0.0;
+    var napSum = 0.0;
+
     for (var m = sEnd + 1; m <= endMin; m++) {
-      if (inNap(m) && napMinutesCount > 0) {
-        cur += totalNapGain / napMinutesCount;
-      } else if (awakeWeightSum > 0) {
-        cur -= totalGrossDrain * ((awakeWeights[m] ?? 1.0) / awakeWeightSum);
+      final bpm = hrByMinute[m];
+      if (inNap(m)) {
+        // Deeper HR relaxation during a nap recovers faster.
+        final nw = (bpm != null && bpm <= rhr + 4) ? 1.25 : 0.90;
+        napWeights[m] = nw;
+        napSum += nw;
+      } else {
+        final bw = _basalAwakeWeight(bpm: bpm, rhr: rhr);
+        final ew = _effortStrainWeight(
+          deltaStrain: deltaStrainByMin[m],
+          zone: zoneByMinute[m],
+          bpm: bpm,
+          rhr: rhr,
+          isWorkout: inWorkout(m),
+        );
+        basalWeights[m] = bw;
+        effortWeights[m] = ew;
+        basalSum += bw;
+        effortSum += ew;
+      }
+    }
+
+    final totalNapGain = napSum > 0 ? reading.napRecovery : 0.0;
+    // If no active effort minutes were detected in HR/strain/zones at all,
+    // gracefully fall back to basal weights for any remaining strainDrain.
+    final useEffortSplit = effortSum > 0.001;
+
+    cur = morning;
+    for (var m = sEnd + 1; m <= endMin; m++) {
+      if (napWeights.containsKey(m) && napSum > 0) {
+        cur += totalNapGain * (napWeights[m]! / napSum);
+      } else {
+        final bw = basalWeights[m] ?? 0.0;
+        final ew = effortWeights[m] ?? 0.0;
+        if (basalSum > 0) {
+          cur -= reading.awakeDrain * (bw / basalSum);
+        }
+        if (reading.strainDrain > 0) {
+          if (useEffortSplit) {
+            cur -= reading.strainDrain * (ew / effortSum);
+          } else if (basalSum > 0) {
+            cur -= reading.strainDrain * (bw / basalSum);
+          }
+        }
       }
       cur = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
       values[m] = cur;
     }
   }
 
-  // Anchor the very last point cleanly to `finalScore` when within small rounding drift.
+  // Anchor the very last point cleanly to `finalScore`.
   values[endMin] = finalScore.toDouble();
 
   return [

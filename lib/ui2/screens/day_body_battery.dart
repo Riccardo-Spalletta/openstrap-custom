@@ -50,6 +50,10 @@ class DayBodyBatteryData {
   final List<MinuteBatteryPoint> curve;
   final List<DayHrBand> bands;
   final List<ActivitySuggestion> suggestions;
+  final Map<int, BatterySleepStage> sleepStageByMinute;
+  final Map<int, int> hrByMinute;
+  final Map<int, int> zoneByMinute;
+  final int? restingHr;
   final MinuteBatteryPoint? minPoint;
   final MinuteBatteryPoint? maxPoint;
 
@@ -61,6 +65,10 @@ class DayBodyBatteryData {
     this.curve = const [],
     this.bands = const [],
     this.suggestions = const [],
+    this.sleepStageByMinute = const {},
+    this.hrByMinute = const {},
+    this.zoneByMinute = const {},
+    this.restingHr,
     this.minPoint,
     this.maxPoint,
   });
@@ -78,6 +86,47 @@ class DayBodyBatteryData {
     final home = isToday
         ? await HomeData.load(repo, l)
         : await HomeData.loadForDay(repo, day, l);
+
+    final dayDt = day == null ? null : DateTime.tryParse(day);
+    final dayStartSec = dayDt != null
+        ? DateTime(dayDt.year, dayDt.month, dayDt.day).millisecondsSinceEpoch ~/
+            1000
+        : 0;
+    final dayEndSec = dayDt != null
+        ? DateTime(dayDt.year, dayDt.month, dayDt.day + 1)
+                .millisecondsSinceEpoch ~/
+            1000
+        : 0;
+
+    Map<int, BatterySleepStage> sleepStageByMinute = const {};
+    Map<int, double> strainByMinute = const {};
+    Map<int, int> zoneByMinute = const {};
+
+    if (day != null && dayEndSec > dayStartSec) {
+      await repo.sharingDayReads(() async {
+        try {
+          final sleepV2 = await repo.getDaySleepV2(day);
+          sleepStageByMinute = parseSleepStagesByMinute(
+            sleepV2['hypnogram'],
+            dayStartSec: dayStartSec,
+            dayEndSec: dayEndSec,
+          );
+        } catch (_) {}
+        try {
+          final strainData = await repo.getDayStrain(day);
+          strainByMinute = parseStrainCurveByMinute(
+            strainData['curve'],
+            dayStartSec: dayStartSec,
+            dayEndSec: dayEndSec,
+          );
+          zoneByMinute = parseZoneTimelineByMinute(
+            strainData['zone_timeline'],
+            dayStartSec: dayStartSec,
+            dayEndSec: dayEndSec,
+          );
+        } catch (_) {}
+      });
+    }
 
     final now = DateTime.now();
     final reading = computeBodyBattery(
@@ -115,6 +164,9 @@ class DayBodyBatteryData {
       hrByMinute: hrByMinute,
       restingHr: hrData.restingHr,
       periods: periods,
+      sleepStageByMinute: sleepStageByMinute,
+      strainByMinute: strainByMinute,
+      zoneByMinute: zoneByMinute,
       maxMinute: maxMinute,
     );
 
@@ -135,6 +187,10 @@ class DayBodyBatteryData {
       curve: curve,
       bands: hrData.bands,
       suggestions: hrData.suggestions,
+      sleepStageByMinute: sleepStageByMinute,
+      hrByMinute: hrByMinute,
+      zoneByMinute: zoneByMinute,
+      restingHr: hrData.restingHr,
       minPoint: minP,
       maxPoint: maxP,
     );
@@ -166,7 +222,9 @@ class _DayBodyBatteryScreenState extends State<DayBodyBatteryScreen>
   void initState() {
     super.initState();
     _want = widget.day;
-    _load();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load();
+    });
   }
 
   @override
@@ -441,15 +499,49 @@ class _DayBodyBatteryScreenState extends State<DayBodyBatteryScreen>
                 ],
               ),
 
-              if (activeBand != null) ...[
-                const SizedBox(height: S.x2),
-                Pill(
-                  '${activeBand.isSuggested ? 'Suggerito: ' : ''}${activeBand.label} · '
-                  '${formatMinuteClock(activeBand.startMin)}–${formatMinuteClock(activeBand.endMin)}',
-                  _bandColor(activeBand.kind),
-                  icon: _bandIcon(activeBand.kind),
-                ),
-              ],
+              const SizedBox(height: S.x2),
+              SizedBox(
+                height: 32,
+                width: double.infinity,
+                child: Builder(builder: (c) {
+                  final ctx = _minuteContextPill(
+                    stage: d.sleepStageByMinute[selMin],
+                    bpm: d.hrByMinute[selMin],
+                    zone: d.zoneByMinute[selMin],
+                    rhr: d.restingHr,
+                    isSleep: activeBand?.kind == DayHrBandKind.sleep,
+                  );
+                  if (activeBand == null && ctx == null) {
+                    return Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Trascina sul grafico per esplorare ogni minuto',
+                        style: F.cap.copyWith(color: p.ink3),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        if (activeBand != null) ...[
+                          Pill(
+                            '${activeBand.isSuggested ? 'Suggerito: ' : ''}${activeBand.label} · '
+                            '${formatMinuteClock(activeBand.startMin)}–${formatMinuteClock(activeBand.endMin)}',
+                            _bandColor(activeBand.kind),
+                            icon: _bandIcon(activeBand.kind),
+                          ),
+                          if (ctx != null) const SizedBox(width: S.x2),
+                        ],
+                        if (ctx != null)
+                          Pill(ctx.label, ctx.color, icon: ctx.icon),
+                      ],
+                    ),
+                  );
+                }),
+              ),
 
               const SizedBox(height: S.x3),
 
@@ -1376,3 +1468,81 @@ IconData _bandIcon(DayHrBandKind kind) => switch (kind) {
       DayHrBandKind.suggestedNap => LucideIcons.sparkles,
       DayHrBandKind.suggestedWorkout => LucideIcons.sparkles,
     };
+
+({String label, Color color, IconData icon})? _minuteContextPill({
+  required BatterySleepStage? stage,
+  required int? bpm,
+  required int? zone,
+  required int? rhr,
+  required bool isSleep,
+}) {
+  final hrTag = bpm != null ? ' · $bpm bpm' : '';
+  if (stage != null) {
+    return switch (stage) {
+      BatterySleepStage.deep => (
+          label: 'Profondo (ricarica max)$hrTag',
+          color: C.indigo,
+          icon: LucideIcons.moonStar,
+        ),
+      BatterySleepStage.rem => (
+          label: 'REM (ricarica alta)$hrTag',
+          color: C.purple,
+          icon: LucideIcons.sparkles,
+        ),
+      BatterySleepStage.light => (
+          label: 'Sonno leggero$hrTag',
+          color: C.blue,
+          icon: LucideIcons.moon,
+        ),
+      BatterySleepStage.awake => (
+          label: 'Risveglio notturno$hrTag',
+          color: C.orange,
+          icon: LucideIcons.eye,
+        ),
+    };
+  }
+  if (isSleep) {
+    if (bpm == null) return null;
+    final calm = rhr == null || bpm <= rhr + 6;
+    return (
+      label: calm ? 'Sonno riposante$hrTag' : 'Sonno agitato$hrTag',
+      color: calm ? C.indigo : C.orange,
+      icon: LucideIcons.heartPulse,
+    );
+  }
+  if (zone != null && zone >= 1) {
+    final zName = switch (zone) {
+      1 => 'Zona 1 · Leggero',
+      2 => 'Zona 2 · Aerobico',
+      3 => 'Zona 3 · Tempo',
+      4 => 'Zona 4 · Soglia',
+      _ => 'Zona 5 · Massimale',
+    };
+    return (
+      label: '$zName$hrTag',
+      color: zone >= 3 ? C.crimson : C.orange,
+      icon: LucideIcons.flame,
+    );
+  }
+  if (bpm == null) return null;
+  final base = (rhr ?? 60);
+  if (bpm <= base + 8) {
+    return (
+      label: 'Riposo$hrTag',
+      color: C.green,
+      icon: LucideIcons.heart,
+    );
+  }
+  if (bpm >= base + 22) {
+    return (
+      label: 'Sforzo / stress$hrTag',
+      color: C.orange,
+      icon: LucideIcons.activity,
+    );
+  }
+  return (
+    label: 'Veglia attiva$hrTag',
+    color: C.blue,
+    icon: LucideIcons.heartPulse,
+  );
+}

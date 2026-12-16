@@ -355,5 +355,84 @@ void main() {
       // 8 minutes after waking with only 0.1 post-wake strain: battery stays ~67..68!
       expect(reading.score, greaterThanOrEqualTo(reading.morningCharge! - 2));
     });
+
+    test('sleep recharge reflects real hypnogram stages (deep > light, awake dips)',
+        () {
+      final reading = computeBodyBattery(
+        readiness: 85,
+        strain: 0.0,
+        wakeTs: DateTime(2026, 12, 16, 7, 0).millisecondsSinceEpoch ~/ 1000,
+        now: DateTime(2026, 12, 16, 7, 5),
+      );
+
+      // 01:00..03:00 Deep, 03:00..04:00 Awake interruption, 04:00..07:00 Light
+      final stages = <int, BatterySleepStage>{
+        for (var m = 60; m < 180; m++) m: BatterySleepStage.deep,
+        for (var m = 180; m < 240; m++) m: BatterySleepStage.awake,
+        for (var m = 240; m <= 420; m++) m: BatterySleepStage.light,
+      };
+      final curve = computeBodyBatteryCurve(
+        reading: reading,
+        restingHr: 55,
+        sleepStageByMinute: stages,
+        periods: const [
+          BodyBatteryPeriod(startMin: 60, endMin: 420, isSleep: true),
+        ],
+        maxMinute: 425,
+      );
+
+      final deepGainPerHour = (curve[180].value - curve[60].value) / 2.0;
+      final awakeDelta = curve[240].value - curve[180].value;
+      final lightGainPerHour = (curve[420].value - curve[240].value) / 3.0;
+
+      expect(deepGainPerHour, greaterThan(lightGainPerHour * 1.5));
+      expect(awakeDelta, lessThanOrEqualTo(0));
+      expect(curve[420].value, reading.morningCharge);
+    });
+
+    test('daytime drain concentrates on real strain/zone effort while quiet rest stays nearly flat',
+        () {
+      final reading = computeBodyBattery(
+        readiness: 90,
+        strain: 12.0,
+        strainTarget: 14.0,
+        wakeTs: DateTime(2026, 12, 16, 7, 0).millisecondsSinceEpoch ~/ 1000,
+        now: DateTime(2026, 12, 16, 19, 0),
+      );
+
+      // Calm rest 08:00..11:00 (Z0, 60 bpm), intense run 12:00..13:00 (Z4, 165 bpm, strain 0->12),
+      // calm rest 14:00..18:00 (Z0, 60 bpm).
+      final hr = <int, int>{
+        for (var m = 421; m <= 1140; m++) m: (m >= 720 && m <= 780) ? 165 : 60,
+      };
+      final zones = <int, int>{
+        for (var m = 421; m <= 1140; m++) m: (m >= 720 && m <= 780) ? 4 : 0,
+      };
+      final strainCurve = <int, double>{
+        for (var m = 421; m < 720; m++) m: 0.0,
+        for (var m = 720; m <= 780; m++) m: 12.0 * ((m - 720) / 60.0),
+        for (var m = 781; m <= 1140; m++) m: 12.0,
+      };
+
+      final curve = computeBodyBatteryCurve(
+        reading: reading,
+        restingHr: 58,
+        hrByMinute: hr,
+        zoneByMinute: zones,
+        strainByMinute: strainCurve,
+        periods: const [
+          BodyBatteryPeriod(startMin: 60, endMin: 420, isSleep: true),
+          BodyBatteryPeriod(startMin: 720, endMin: 780, isWorkout: true),
+        ],
+        maxMinute: 1140,
+      );
+
+      final restDropPerHour = (curve[480].value - curve[660].value) / 3.0;
+      final workoutDrop = curve[720].value - curve[780].value;
+      // The 1-hour intense run absorbs almost all strain drain while 3h quiet rest barely moves.
+      expect(workoutDrop, greaterThan(restDropPerHour * 10));
+      expect(restDropPerHour, lessThanOrEqualTo(2.0));
+      expect(curve.last.value, reading.score);
+    });
   });
 }

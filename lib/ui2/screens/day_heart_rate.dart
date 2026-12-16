@@ -902,7 +902,12 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
           ],
         ),
         const SizedBox(height: S.x1),
-        Text(subtitle, style: F.cap.copyWith(color: p.ink3)),
+        Text(
+          subtitle,
+          style: F.cap.copyWith(color: p.ink3),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ],
     );
   }
@@ -919,9 +924,12 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
       ('1h', 60),
     ];
 
-    return Row(
+    return Wrap(
+      spacing: S.x1,
+      runSpacing: S.x1,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        for (final (label, span) in presets) ...[
+        for (final (label, span) in presets)
           Pressable(
             onTap: () => _setZoomSpan(span, points),
             semanticLabel: 'Zoom $label',
@@ -946,9 +954,6 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
               ),
             ),
           ),
-          const SizedBox(width: S.x1),
-        ],
-        const Spacer(),
         if (_isZoomed) ...[
           Pressable(
             onTap: canPanLeft ? () => _panByFraction(-0.35) : null,
@@ -963,7 +968,6 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
               ),
             ),
           ),
-          const SizedBox(width: S.x1),
           Pressable(
             onTap: canPanRight ? () => _panByFraction(0.35) : null,
             semanticLabel: 'Sposta grafico a destra',
@@ -977,7 +981,6 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
               ),
             ),
           ),
-          const SizedBox(width: S.x2),
         ],
         Pressable(
           onTap: canZoomOut ? () => _stepZoom(-1, points) : null,
@@ -992,7 +995,6 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
             ),
           ),
         ),
-        const SizedBox(width: S.x1),
         Pressable(
           onTap: canZoomIn ? () => _stepZoom(1, points) : null,
           semanticLabel: 'Aumenta zoom',
@@ -1227,23 +1229,13 @@ class _DayHrScrubChart extends StatelessWidget {
     final p = P.of(c);
     final span = math.max(1.0, viewEndMin - viewStartMin);
 
-    // Scale Y axis to the visible zoomed slice (falls back to all day points).
-    final visible = [
-      for (final pt in points)
-        if (pt.minuteOfDay >= viewStartMin - 5 &&
-            pt.minuteOfDay <= viewEndMin + 5)
-          pt,
-    ];
-    final ySrc = visible.isNotEmpty ? visible : points;
-    var minBpm = ySrc.first.bpm;
-    var maxBpm = ySrc.first.bpm;
-    for (final pt in ySrc) {
-      if (pt.bpm < minBpm) minBpm = pt.bpm;
-      if (pt.bpm > maxBpm) maxBpm = pt.bpm;
-    }
-    final yLo = math.max(35, ((minBpm - 8) ~/ 10) * 10).toDouble();
-    final yHi = math.max(yLo + 20, (((maxBpm + 10) / 10).ceil()) * 10).toDouble();
-    final yMid = ((yLo + yHi) / 2).round();
+    // Fixed physiological Y-axis range with explicit reference ticks at
+    // 50, 100, 150, 200 bpm so the scale never shifts across days or zooms,
+    // while still leaving room below 50 bpm for low nocturnal RHR.
+    const yLo = 35.0;
+    const yHi = 210.0;
+    const yTicks = [200, 150, 100, 50];
+    const chartH = 220.0;
 
     final double? scrubFrac = selectedMin != null &&
             selectedMin! >= viewStartMin &&
@@ -1258,18 +1250,25 @@ class _DayHrScrubChart extends StatelessWidget {
     return Column(
       children: [
         SizedBox(
-          height: 220,
+          height: chartH,
           child: Row(
             children: [
               SizedBox(
                 width: 30,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                height: chartH,
+                child: Stack(
+                  clipBehavior: Clip.none,
                   children: [
-                    Text('${yHi.round()}', style: F.over.copyWith(color: p.ink3)),
-                    Text('$yMid', style: F.over.copyWith(color: p.ink3)),
-                    Text('${yLo.round()}', style: F.over.copyWith(color: p.ink3)),
+                    for (final bpm in yTicks)
+                      Positioned(
+                        right: 0,
+                        top: ((1.0 - (bpm - yLo) / (yHi - yLo)) * chartH - 7.0)
+                            .clamp(0.0, chartH - 14.0),
+                        child: Text(
+                          '$bpm',
+                          style: F.over.copyWith(color: p.ink3),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1615,12 +1614,12 @@ class _DayHrChartPainter extends CustomPainter {
       }
     }
 
-    // 2. Horizontal reference lines (top, mid, bottom).
+    // 2. Fixed horizontal reference lines at 50, 100, 150, 200 bpm.
     final gridPaint = Paint()
       ..color = gridColor
       ..strokeWidth = 1;
-    for (final frac in const [0.0, 0.5, 1.0]) {
-      final y = size.height * frac;
+    for (final bpm in const [50, 100, 150, 200]) {
+      final y = _y(bpm, size.height);
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 

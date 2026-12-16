@@ -85,6 +85,7 @@ class DayBodyBatteryData {
       sleepMin: home.sleepMin.value?.toDouble(),
       sleepNeedMin: home.sleepNeedMin.value?.toDouble(),
       strain: home.strain.value?.toDouble(),
+      preSleepStrain: home.preSleepStrain,
       strainTarget: (home.strainTarget?['value'] as num?)?.toDouble(),
       napMin: home.napMin,
       wakeTs: home.wakeTs,
@@ -121,7 +122,9 @@ class DayBodyBatteryData {
     MinuteBatteryPoint? maxP;
     for (final pt in curve) {
       if (minP == null || pt.value < minP.value) minP = pt;
-      if (maxP == null || pt.value > maxP.value) maxP = pt;
+      // Tie-break `>=` so the wake-up peak (end of sleep) is reported instead
+      // of the first minute that rounded to the morning charge.
+      if (maxP == null || pt.value >= maxP.value) maxP = pt;
     }
 
     return DayBodyBatteryData(
@@ -1261,6 +1264,7 @@ class _BreakdownCard extends StatelessWidget {
             title: 'Consumo da Strain',
             subtitle: reading.strainValue != null
                 ? 'Strain ${reading.strainValue!.toStringAsFixed(1)} su target ${reading.strainTargetValue.toStringAsFixed(1)}'
+                    '${reading.preSleepStrain >= 0.1 ? ' (escluso ${reading.preSleepStrain.toStringAsFixed(1)} pre-sonno)' : ''}'
                 : 'Nessuno strain registrato',
             value: '-${reading.strainDrain.round()}',
           ),

@@ -320,5 +320,40 @@ void main() {
       // Final point matches the day's score
       expect(curve.last.value, reading.score);
     });
+
+    test('excludes after-midnight pre-sleep strain so waking up does not drop vertically',
+        () {
+      // Real scenario: awake 00:00–03:06 (accumulated 3.4 strain), slept 03:06–09:05,
+      // woke up 8 min ago at 09:13 with total day strain 3.5 (only 0.1 post-wake!).
+      final wakeDt = DateTime(2026, 12, 16, 9, 5);
+      final wakeTs = wakeDt.millisecondsSinceEpoch ~/ 1000;
+      final curvePayload = [
+        {'t': DateTime(2026, 12, 16, 1, 0).millisecondsSinceEpoch ~/ 1000, 'v': 1.8},
+        {'t': DateTime(2026, 12, 16, 3, 5).millisecondsSinceEpoch ~/ 1000, 'v': 3.4},
+        {'t': DateTime(2026, 12, 16, 9, 12).millisecondsSinceEpoch ~/ 1000, 'v': 3.5},
+      ];
+
+      final preSleep = extractPreSleepStrain(
+        strainCurve: curvePayload,
+        wakeTs: wakeTs,
+      );
+      expect(preSleep, closeTo(3.4, 0.001));
+
+      final reading = computeBodyBattery(
+        readiness: null,
+        sleepMin: 359, // ~6h -> morningCharge ~ 68
+        sleepNeedMin: 480,
+        strain: 3.5,
+        preSleepStrain: preSleep,
+        strainTarget: 6.0,
+        wakeTs: wakeTs,
+        now: DateTime(2026, 12, 16, 9, 13),
+      );
+
+      expect(reading.preSleepStrain, closeTo(3.4, 0.001));
+      expect(reading.strainValue, closeTo(0.1, 0.001));
+      // 8 minutes after waking with only 0.1 post-wake strain: battery stays ~67..68!
+      expect(reading.score, greaterThanOrEqualTo(reading.morningCharge! - 2));
+    });
   });
 }

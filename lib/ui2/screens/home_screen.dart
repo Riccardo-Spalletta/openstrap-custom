@@ -39,7 +39,11 @@ import 'package:provider/provider.dart';
 import '../../ai/briefing.dart'
     show Briefing, BriefingPeriod, BriefingStore, currentBriefingPeriod, resolveBriefingToShow;
 import '../../compute/body_battery.dart'
-    show BodyBatteryCarryOver, computeBodyBattery, extractSleepBatteryContext;
+    show
+        BodyBatteryCarryOver,
+        computeBodyBattery,
+        extractPreSleepStrain,
+        extractSleepBatteryContext;
 import '../../compute/findings.dart'
     show
         isRecentFindingDate,
@@ -1826,10 +1830,11 @@ class HomeData {
   /// so; recovery is still withheld entirely until the night settles.
   final bool sleepProvisional;
 
-  /// Main sleep wake timestamp (epoch seconds) and daytime nap minutes read
-  /// from `getDaySleepV2`, used on read by [computeBodyBattery].
+  /// Main sleep wake timestamp (epoch seconds), daytime nap minutes, and
+  /// pre-sleep after-midnight strain excluded from post-wake Body Battery drain.
   final int? wakeTs;
   final int napMin;
+  final double preSleepStrain;
 
   /// Yesterday's waking-day context when today has no sleep or readiness yet
   /// (e.g. still awake after midnight before going to bed).
@@ -1861,6 +1866,7 @@ class HomeData {
     this.sleepProvisional = false,
     this.wakeTs,
     this.napMin = 0,
+    this.preSleepStrain = 0.0,
     this.batteryCarryOver,
   });
 
@@ -1929,6 +1935,10 @@ class HomeData {
     // default, and never measures an old night against today's need.
     final need = metricOf(sleep['need_min']);
     final batSleep = extractSleepBatteryContext(sleep);
+    final preSleepStrain = extractPreSleepStrain(
+      strainCurve: strain['curve'],
+      wakeTs: batSleep.wakeTs,
+    );
     return HomeData(
       name: profile['name']?.toString(),
       dayId: date,
@@ -1946,6 +1956,7 @@ class HomeData {
       sleepStages: sleepStagesOf(sleep),
       wakeTs: batSleep.wakeTs,
       napMin: batSleep.napMin,
+      preSleepStrain: preSleepStrain,
       stepGoal: (profile['step_goal'] as num?)?.toInt() ?? kDefaultStepGoal,
     );
   }
@@ -1953,7 +1964,8 @@ class HomeData {
   static Future<HomeData> load(LocalRepository repo, [AppLocalizations? l]) async {
     // getToday and the night's stage read decode the same stored day bundle:
     // read both in one scope, so the UI isolate decodes it once per reload.
-    final (today, stages, batSleep) = await repo.sharingDayReads(() async {
+    final (today, stages, batSleep, preSleepStrain) =
+        await repo.sharingDayReads(() async {
       final t = await repo.getToday();
       final sl = t['sleep'];
       final settled = overnightMetric(
@@ -1974,7 +1986,40 @@ class HomeData {
           sleepCtx = extractSleepBatteryContext(sleepV2);
         } catch (_) {}
       }
-      return (t, st, sleepCtx);
+      // Provisional sleep may have its wake_ts on timeline['sleep'] before
+      // getDaySleepV2 settles — fall back cleanly so we never treat pre-sleep
+      // midnight strain as post-wake morning drain.
+      int? resolvedWakeTs = sleepCtx.wakeTs;
+      if (resolvedWakeTs == null && day != null && night != null) {
+        try {
+          final tl = await repo.getDayTimeline(day);
+          final sleeps = tl['sleep'];
+          if (sleeps is List) {
+            for (final item in sleeps.whereType<Map>()) {
+              final w = (item['wake_ts'] as num?)?.toInt();
+              if (w != null && (resolvedWakeTs == null || w > resolvedWakeTs)) {
+                resolvedWakeTs = w;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      var preStrain = 0.0;
+      if (day != null && resolvedWakeTs != null) {
+        try {
+          final dayStrain = await repo.getDayStrain(day);
+          preStrain = extractPreSleepStrain(
+            strainCurve: dayStrain['curve'],
+            wakeTs: resolvedWakeTs,
+          );
+        } catch (_) {}
+      }
+      return (
+        t,
+        st,
+        (wakeTs: resolvedWakeTs, napMin: sleepCtx.napMin),
+        preStrain,
+      );
     });
     final cd = await repo.getInsights();
     final profile = await repo.getProfile();
@@ -2077,6 +2122,7 @@ class HomeData {
       sleepProvisional: sleepProvisional,
       wakeTs: batSleep.wakeTs,
       napMin: batSleep.napMin,
+      preSleepStrain: preSleepStrain,
       batteryCarryOver: batteryCarryOver,
       rhr: overnightMetric(today, d('resting_hr'), l),
       steps: metricOf(d('steps')),
@@ -2676,6 +2722,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
               sleepMin: d.sleepMin.value?.toDouble(),
               sleepNeedMin: d.sleepNeedMin.value?.toDouble(),
               strain: d.strain.value?.toDouble(),
+              preSleepStrain: d.preSleepStrain,
               strainTarget: (d.strainTarget?['value'] as num?)?.toDouble(),
               napMin: d.napMin,
               wakeTs: d.wakeTs,
@@ -2767,6 +2814,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
             sleepMin: d.sleepMin.value?.toDouble(),
             sleepNeedMin: d.sleepNeedMin.value?.toDouble(),
             strain: d.strain.value?.toDouble(),
+            preSleepStrain: d.preSleepStrain,
             strainTarget: (d.strainTarget?['value'] as num?)?.toDouble(),
             napMin: d.napMin,
             wakeTs: d.wakeTs,

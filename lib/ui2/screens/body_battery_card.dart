@@ -387,7 +387,7 @@ class _BodyBatterySheet extends StatelessWidget {
                       color: C.crimson,
                       label: 'Consumo da Strain',
                       detail: reading.strainValue != null
-                          ? 'Strain ${reading.strainValue!.toStringAsFixed(1)} su target ${reading.strainTargetValue.toStringAsFixed(1)}${reading.strainTargetPersonalized ? '' : ' (std)'}'
+                          ? 'Strain ${reading.strainValue!.toStringAsFixed(1)} su target ${reading.strainTargetValue.toStringAsFixed(1)}${reading.strainTargetPersonalized ? '' : ' (std)'}${reading.preSleepStrain >= 0.1 ? ' · escluso ${reading.preSleepStrain.toStringAsFixed(1)} pre-sonno' : ''}'
                           : 'Nessuno strain registrato',
                       delta: '-${reading.strainDrain.round()}',
                     ),

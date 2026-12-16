@@ -63,8 +63,14 @@ class BodyBatteryReading {
   /// Effective sleep need (minutes) used for sleep-based estimation.
   final double? sleepNeedMin;
 
-  /// Input daily strain (0..21) when available.
+  /// Input daily strain (0..21) accumulated AFTER waking up (excludes any
+  /// after-midnight pre-sleep strain already spent before going to bed).
   final double? strainValue;
+
+  /// Pre-sleep strain (0..21) accumulated after midnight before going to bed
+  /// (excluded from post-wake [strainDrain] so morning battery does not drop
+  /// immediately upon waking).
+  final double preSleepStrain;
 
   /// Strain target used to normalize [strainValue].
   final double strainTargetValue;
@@ -101,6 +107,7 @@ class BodyBatteryReading {
     this.sleepMin,
     this.sleepNeedMin,
     this.strainValue,
+    this.preSleepStrain = 0.0,
     this.strainTargetValue = kDefaultStrainTarget,
     this.strainTargetPersonalized = false,
     this.napMin = 0,
@@ -122,6 +129,7 @@ class BodyBatteryReading {
         sleepMin = null,
         sleepNeedMin = null,
         strainValue = null,
+        preSleepStrain = 0.0,
         strainTargetValue = kDefaultStrainTarget,
         strainTargetPersonalized = false,
         napMin = 0,
@@ -224,6 +232,35 @@ const double kMaxNapRecovery = 15.0;
   return (wakeTs: mainWake, napMin: napTotal);
 }
 
+/// Extracts the cumulative strain already accumulated BEFORE waking up
+/// (e.g. while still awake from `00:00` until going to bed at `03:06`) from
+/// `getDayStrain(date)['curve']` (`[{t, v}]`).
+///
+/// Returns `0.0` when [wakeTs] is absent or no pre-sleep strain points exist.
+double extractPreSleepStrain({
+  required Object? strainCurve,
+  required int? wakeTs,
+}) {
+  if (wakeTs == null || wakeTs <= 0 || strainCurve is! List) return 0.0;
+  var preMax = 0.0;
+  for (final item in strainCurve) {
+    if (item is! Map) continue;
+    final t = item['t'];
+    final v = item['v'];
+    if (t is! num || v is! num) continue;
+    final ts = t.toInt();
+    // Points up to wake time belong to before-bed / overnight rather than the
+    // new waking day that begins at [wakeTs].
+    if (ts <= wakeTs) {
+      final val = v.toDouble();
+      if (val.isFinite && val > preMax) {
+        preMax = val;
+      }
+    }
+  }
+  return preMax.clamp(0.0, 21.0);
+}
+
 /// Computes the Body Battery score (5..100) and breakdown from already-loaded
 /// daily metrics.
 ///
@@ -242,6 +279,7 @@ BodyBatteryReading computeBodyBattery({
   double? sleepMin,
   double? sleepNeedMin,
   double? strain,
+  double preSleepStrain = 0.0,
   double? strainTarget,
   int napMin = 0,
   int? wakeTs,
@@ -270,6 +308,7 @@ BodyBatteryReading computeBodyBattery({
       sleepMin: carryOver.sleepMin,
       sleepNeedMin: carryOver.sleepNeedMin ?? sleepNeedMin,
       strain: combinedStrain > 0 ? combinedStrain : null,
+      preSleepStrain: 0.0,
       strainTarget: strainTarget,
       napMin: carryOver.napMin + (napMin > 0 ? napMin : 0),
       wakeTs: carryOver.wakeTs,
@@ -285,6 +324,7 @@ BodyBatteryReading computeBodyBattery({
     sleepMin: sleepMin,
     sleepNeedMin: sleepNeedMin,
     strain: strain,
+    preSleepStrain: preSleepStrain,
     strainTarget: strainTarget,
     napMin: napMin,
     wakeTs: wakeTs,
@@ -300,6 +340,7 @@ BodyBatteryReading _computeCore({
   required double? sleepMin,
   required double? sleepNeedMin,
   required double? strain,
+  required double preSleepStrain,
   required double? strainTarget,
   required int napMin,
   required int? wakeTs,
@@ -348,8 +389,18 @@ BodyBatteryReading _computeCore({
       ? strainTarget.clamp(6.0, 20.5)
       : kDefaultStrainTarget;
 
-  final clampedStrain =
+  final clampedTotalStrain =
       (strain != null && strain.isFinite) ? strain.clamp(0.0, 21.0) : null;
+  final clampedPreSleep =
+      preSleepStrain.isFinite && preSleepStrain > 0
+          ? preSleepStrain.clamp(0.0, 21.0)
+          : 0.0;
+  final effectivePreSleep = clampedTotalStrain != null
+      ? clampedPreSleep.clamp(0.0, clampedTotalStrain)
+      : 0.0;
+  final clampedStrain = clampedTotalStrain == null
+      ? null
+      : (clampedTotalStrain - effectivePreSleep).clamp(0.0, 21.0);
   final double strainDrain;
   if (clampedStrain == null || clampedStrain <= 0) {
     strainDrain = 0.0;
@@ -408,6 +459,7 @@ BodyBatteryReading _computeCore({
     sleepMin: hasSleep ? sleepMin : null,
     sleepNeedMin: effectiveNeed,
     strainValue: clampedStrain,
+    preSleepStrain: effectivePreSleep,
     strainTargetValue: effectiveTarget,
     strainTargetPersonalized: personalizedTarget,
     napMin: safeNapMin,

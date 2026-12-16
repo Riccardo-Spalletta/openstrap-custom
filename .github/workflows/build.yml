@@ -1,8 +1,7 @@
 name: build
 
 on:
-  push:
-    tags: ['v*']        # the only trigger: pushing a version tag cuts a release
+  workflow_dispatch:    # disabled auto-trigger on Poohw v*+build tags (handled by build-apk.yml / local signed release)
 
 permissions:
   contents: write       # needed to create the GitHub Release

@@ -16,6 +16,7 @@ import 'package:provider/provider.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_state.dart';
 import '../../state/locale_controller.dart';
+import '../build_revision.dart';
 import '../ui2.dart';
 import '../screens/coach.dart' show CoachSetup, coachSubtitle;
 import '../guides/guide_catalogue.dart' show bandGenerationOf;
@@ -167,23 +168,41 @@ class ProfileAvatar extends StatelessWidget {
       // No AppState above us (goldens): the plain glyph.
     }
     final initial = (name ?? '').trim();
-    return Pressable(
-      semanticLabel:
-          AppLocalizations.of(c)?.homeProfileSettings ?? 'Profile and settings',
-      onTap: () => openProfile(c),
-      child: Container(
-        width: 40,
-        height: 40,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(shape: BoxShape.circle, color: p.fill(accent)),
-        child: initial.isEmpty
-            ? Icon(LucideIcons.user, size: 18, color: p.inkOnFill)
-            : ExcludeSemantics(
-                child: Text(initial.characters.first.toUpperCase(),
-                    style: F.body.copyWith(
-                        color: p.inkOnFill, fontWeight: FontWeight.w600)),
-              ),
-      ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Pressable(
+          semanticLabel:
+              AppLocalizations.of(c)?.homeProfileSettings ?? 'Profile and settings',
+          onTap: () => openProfile(c),
+          child: Container(
+            width: 40,
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: p.fill(accent)),
+            child: initial.isEmpty
+                ? Icon(LucideIcons.user, size: 18, color: p.inkOnFill)
+                : ExcludeSemantics(
+                    child: Text(initial.characters.first.toUpperCase(),
+                        style: F.body.copyWith(
+                            color: p.inkOnFill, fontWeight: FontWeight.w600)),
+                  ),
+          ),
+        ),
+        const SizedBox(height: S.x1),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: 2),
+          decoration: BoxDecoration(
+            color: p.card2,
+            borderRadius: R.rPill,
+          ),
+          child: Text(
+            kPoohwVersionBadge,
+            style: F.over.copyWith(color: p.ink3),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -194,13 +213,10 @@ class ProfileAvatar extends StatelessWidget {
 /// actually has translations for.
 const Map<String, String> _kLanguageNames = {
   'en': 'English',
-  'es': 'Español',
+  'it': 'Italiano',
   'fr': 'Français',
   'de': 'Deutsch',
-  'zh': '中文',
-  'hi': 'हिन्दी',
-  'ru': 'Русский',
-  'th': 'ไทย',
+  'es': 'Español',
 };
 
 String _languageLabel(BuildContext c, String? code) => code == null
@@ -210,7 +226,17 @@ String _languageLabel(BuildContext c, String? code) => code == null
 Future<void> _pickLanguage(BuildContext c) async {
   final p = P.of(c);
   final ctrl = c.read<LocaleController>();
-  final options = <String?>[null, ...AppLocalizations.supportedLocales.map((l) => l.languageCode)];
+  const preferredOrder = ['it', 'en', 'fr', 'de', 'es'];
+  final supported = AppLocalizations.supportedLocales
+      .map((l) => l.languageCode)
+      .toSet();
+  final options = <String?>[
+    null,
+    for (final code in preferredOrder)
+      if (supported.contains(code)) code,
+    for (final code in supported)
+      if (!preferredOrder.contains(code)) code,
+  ];
   await showModalBottomSheet<void>(
     context: c,
     backgroundColor: p.card,

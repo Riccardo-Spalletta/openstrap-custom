@@ -2,8 +2,6 @@ name: Build Poohw APK
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
 
 permissions:
   contents: write
@@ -58,8 +56,10 @@ jobs:
           keyPassword=poohwkeystore
           EOF
 
-      - name: Get Dependencies
-        run: flutter pub get
+      - name: Get Dependencies & Localizations
+        run: |
+          flutter pub get
+          flutter gen-l10n
 
       - name: Build Android ARM64 Release APK
         run: flutter build apk --release --target-platform android-arm64 --dart-define-from-file=.env --dart-define=ENABLE_SIDELOAD_OTA=true

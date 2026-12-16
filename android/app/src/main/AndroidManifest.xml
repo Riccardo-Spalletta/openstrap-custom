@@ -62,14 +62,10 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- OTA self-update: download + launch the system installer for the new APK. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- QUERY_ALL_PACKAGES: declared for a notification-relay app picker that was
-         never built. Nothing in lib/ or the Kotlin sources calls
-         getInstalledApplications or queryIntentActivities, and the `installed_apps`
-         package it was declared for has no Dart import. It is the most
-         policy-expensive permission there is, so it goes — with node="remove" so a
-         library manifest cannot merge it back in behind us. -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:node="remove" />
+    <!-- QUERY_ALL_PACKAGES: enables the BuzzKill-style notification rule app
+         picker to list every installed app with its real name and icon on this
+         personal sideloaded Poohw build. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- ── Health Connect (export to Google Health Connect) ──
          The `health` plugin treats a WRITE request as READ+WRITE (hasPermissions
          checks both), so the READ_* permissions MUST be declared too even though

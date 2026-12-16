@@ -31,12 +31,14 @@ import 'package:provider/provider.dart';
 import '../../data/day_label.dart' show calendarDaysBetween;
 import '../../l10n/app_localizations.dart';
 import '../../l10n/display_text.dart';
+import '../../models/band_alarm.dart';
 import '../../state/alarm_schedule.dart';
 import '../../state/app_state.dart';
 import '../../state/clock_format.dart' show formatClock;
 import '../screens/home_screen.dart' show go, weekdayShortName;
 import '../screens/metric_detail.dart' show detailLinkRow;
 import '../ui2.dart';
+import 'band_alarm_editor.dart';
 import 'profile.dart' show SetRow, settingsGroup;
 
 /// What we actually know about the armed alarm.
@@ -203,6 +205,10 @@ class AlarmScreen extends StatelessWidget {
       firedAt: app.alarmFiredAt,
       connected: app.isConnected,
       schedule: app.alarmSchedule,
+      alarms: app.bandAlarms,
+      onSaveAlarm: (alarm) => onBand(app.saveBandAlarm(alarm)),
+      onToggleAlarm: (id, enabled) => onBand(app.toggleBandAlarm(id, enabled)),
+      onDeleteAlarm: (id) => onBand(app.deleteBandAlarm(id)),
       onToggleDay: (weekday, enabled) =>
           onBand(app.setScheduleDay(weekday: weekday, enabled: enabled)),
       onSetDayTime: (weekday, hour, minute) => onBand(
@@ -232,6 +238,12 @@ class AlarmScreenView extends StatelessWidget {
   /// [AppState.alarmSchedule] guarantees.
   final List<AlarmScheduleEntry> schedule;
 
+  /// Phone-clock-style multi-alarm list (when wired by [AlarmScreen]).
+  final List<BandAlarm> alarms;
+  final Future<void> Function(BandAlarm alarm)? onSaveAlarm;
+  final Future<void> Function(String id, bool enabled)? onToggleAlarm;
+  final Future<void> Function(String id)? onDeleteAlarm;
+
   /// All four talk to the band or its schedule and all throw when it is not
   /// connected or the band did not take the write — the screen reports the
   /// failure rather than pretending it worked.
@@ -249,6 +261,10 @@ class AlarmScreenView extends StatelessWidget {
     this.firedAt,
     this.now,
     this.schedule = const [],
+    this.alarms = const [],
+    this.onSaveAlarm,
+    this.onToggleAlarm,
+    this.onDeleteAlarm,
     this.onToggleDay,
     this.onSetDayTime,
     this.onSetSmartWindow,
@@ -256,13 +272,18 @@ class AlarmScreenView extends StatelessWidget {
     this.onCancel,
   });
 
+  bool get _useMultiAlarmUi => onSaveAlarm != null;
+
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
     final at = armedAt;
     final fired = firedAt;
-    final anyDayEnabled = schedule.any((d) => d.enabled);
+    final refNow = now ?? DateTime.now();
+    final anyDayEnabled = _useMultiAlarmUi
+        ? alarms.any((a) => a.enabled)
+        : schedule.any((d) => d.enabled);
     return Scaffold(
       backgroundColor: p.bg,
       body: SafeArea(
@@ -311,7 +332,97 @@ class AlarmScreenView extends StatelessWidget {
                   ],
                   const SizedBox(height: S.x4),
                 ],
-                if (!connected)
+                if (_useMultiAlarmUi) ...[
+                  if (!connected) ...[
+                    StatusCard(
+                      l?.alarmNotConnectedTitle ?? 'Band non connessa',
+                      'Puoi comunque aggiungere, modificare o eliminare sveglie: verranno inviate alla band appena si riconnette.',
+                      icon: LucideIcons.bluetoothOff,
+                    ),
+                    const SizedBox(height: S.x3),
+                  ],
+                  BigButton(
+                    'Nuova sveglia',
+                    icon: LucideIcons.plus,
+                    color: C.crimson,
+                    onTap: () => _openAlarmEditor(c, null, refNow),
+                  ),
+                  const SizedBox(height: S.x3),
+                  if (alarms.isEmpty)
+                    Surface(
+                      pad: const EdgeInsets.all(S.x5),
+                      child: Column(
+                        children: [
+                          Icon(LucideIcons.alarmClock,
+                              size: 28, color: p.on(C.crimson)),
+                          const SizedBox(height: S.x2),
+                          Text(
+                            'Nessuna sveglia impostata',
+                            style: F.head.copyWith(color: p.ink),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: S.x1),
+                          Text(
+                            'Puoi aggiungere più sveglie nello stesso giorno, ripeterle in giorni specifici oppure impostarne una singola che si elimina automaticamente dopo aver suonato.',
+                            style: F.cap.copyWith(color: p.ink2),
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    for (final alarm in alarms) ...[
+                      _BandAlarmCard(
+                        alarm: alarm,
+                        now: refNow,
+                        repeatLabel: _repeatSummary(c, alarm),
+                        nextCountdown: _nextCountdown(alarm, refNow),
+                        onTap: () => _openAlarmEditor(c, alarm, refNow),
+                        onToggle: (v) => _run(
+                          c,
+                          onToggleAlarm == null
+                              ? null
+                              : () => onToggleAlarm!(alarm.id, v),
+                          null,
+                        ),
+                        onDelete: () => _run(
+                          c,
+                          onDeleteAlarm == null
+                              ? null
+                              : () => onDeleteAlarm!(alarm.id),
+                          'Sveglia eliminata',
+                        ),
+                      ),
+                      const SizedBox(height: S.x3),
+                    ],
+                  ],
+                  if (connected && at != null) ...[
+                    BigButton(
+                      l?.alarmTestTheBuzz ?? 'Prova vibrazione sveglia',
+                      icon: LucideIcons.vibrate,
+                      color: C.blue,
+                      soft: true,
+                      onTap: () => _run(
+                        c,
+                        onTest,
+                        l?.alarmBuzzingTheBand ?? 'Vibrazione inviata alla band',
+                      ),
+                    ),
+                    const SizedBox(height: S.x3),
+                  ],
+                  if (connected && (at != null || anyDayEnabled))
+                    BigButton(
+                      l?.alarmCancelTheAlarm ?? 'Disattiva tutte le sveglie',
+                      icon: LucideIcons.bellOff,
+                      color: C.red,
+                      soft: true,
+                      onTap: () => _run(
+                        c,
+                        onCancel,
+                        l?.alarmCancelled ?? 'Tutte le sveglie disattivate',
+                      ),
+                    ),
+                ] else if (!connected)
                   StatusCard(
                     l?.alarmNotConnectedTitle ?? 'The band is not connected',
                     l?.alarmNotConnectedBody ??
@@ -378,6 +489,71 @@ class AlarmScreenView extends StatelessWidget {
         ]),
       ),
     );
+  }
+
+  Future<void> _openAlarmEditor(
+    BuildContext c,
+    BandAlarm? initial,
+    DateTime refNow,
+  ) async {
+    final res = await showModalBottomSheet<BandAlarmSheetResult>(
+      context: c,
+      isScrollControlled: true,
+      backgroundColor: P.of(c).card,
+      sheetAnimationStyle: sheetMotion(c),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(R.lg)),
+      ),
+      builder: (_) => BandAlarmEditorSheet(initial: initial, now: refNow),
+    );
+    if (res == null || !c.mounted) return;
+    if (res.deleted && initial != null) {
+      await _run(
+        c,
+        onDeleteAlarm == null ? null : () => onDeleteAlarm!(initial.id),
+        'Sveglia eliminata',
+      );
+    } else if (res.alarm != null) {
+      await _run(
+        c,
+        onSaveAlarm == null ? null : () => onSaveAlarm!(res.alarm!),
+        AppLocalizations.of(c)?.alarmSentToBand ?? 'Sveglia inviata alla band',
+      );
+    }
+  }
+
+  static String _repeatSummary(BuildContext c, BandAlarm alarm) {
+    if (alarm.isOneShot) {
+      return alarm.deleteAfterFire
+          ? 'Solo una volta · Si elimina'
+          : 'Solo una volta';
+    }
+    final d = alarm.weekdays;
+    if (d.length == 7) return 'Ogni giorno';
+    if (d.length == 5 &&
+        d[0] == 0 &&
+        d[1] == 1 &&
+        d[2] == 2 &&
+        d[3] == 3 &&
+        d[4] == 4) {
+      return 'Lun–Ven';
+    }
+    if (d.length == 2 && d[0] == 5 && d[1] == 6) return 'Weekend';
+    return d.map((w) => _weekdayLabel(c, w)).join(', ');
+  }
+
+  static String? _nextCountdown(BandAlarm alarm, DateTime now) {
+    final next = alarm.nextOccurrence(now);
+    if (next == null) return null;
+    final diff = next.difference(now);
+    final totalMin = diff.inMinutes;
+    if (totalMin < 1) return 'Tra meno di 1 min';
+    final days = totalMin ~/ (24 * 60);
+    final hours = (totalMin % (24 * 60)) ~/ 60;
+    final mins = totalMin % 60;
+    if (days > 0) return 'Tra ${days}g ${hours}h';
+    if (hours > 0) return 'Tra ${hours}h ${mins}m';
+    return 'Tra $mins min';
   }
 
   Future<void> _pickDayTime(BuildContext c, AlarmScheduleEntry day) async {
@@ -546,5 +722,120 @@ class AlarmScreenView extends StatelessWidget {
           'This is the time the app last sent, but the band never confirmed it. Set it again while connected if you need to be sure.',
       AlarmArmState.none => null,
     };
+  }
+}
+
+class _BandAlarmCard extends StatelessWidget {
+  const _BandAlarmCard({
+    required this.alarm,
+    required this.now,
+    required this.repeatLabel,
+    required this.nextCountdown,
+    required this.onTap,
+    required this.onToggle,
+    required this.onDelete,
+  });
+
+  final BandAlarm alarm;
+  final DateTime now;
+  final String repeatLabel;
+  final String? nextCountdown;
+  final VoidCallback onTap;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final enabled = alarm.enabled;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.58,
+      child: Surface(
+        pad: const EdgeInsets.all(S.x4),
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text(
+                  formatClock(alarm.hour, alarm.minute),
+                  style: F.n34.copyWith(color: p.ink),
+                ),
+                const SizedBox(width: S.x3),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (alarm.label.trim().isNotEmpty)
+                        Text(
+                          alarm.label.trim(),
+                          style: F.body.copyWith(
+                            color: p.ink,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      if (nextCountdown != null)
+                        Text(
+                          nextCountdown!,
+                          style: F.cap.copyWith(color: p.ink2),
+                        )
+                      else
+                        Text(
+                          'Disattivata',
+                          style: F.cap.copyWith(color: p.ink2),
+                        ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: enabled,
+                  onChanged: onToggle,
+                  activeTrackColor: p.fill(C.crimson),
+                ),
+              ],
+            ),
+            const SizedBox(height: S.x3),
+            Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: S.x2,
+                    runSpacing: S.x1,
+                    children: [
+                      Pill(
+                        repeatLabel,
+                        alarm.isOneShot ? C.blue : C.orange,
+                        icon: alarm.isOneShot
+                            ? LucideIcons.alarmClock
+                            : LucideIcons.repeat,
+                      ),
+                      if (alarm.smartWindowMinutes > 0)
+                        Pill(
+                          'Smart -${alarm.smartWindowMinutes}m',
+                          C.purple,
+                          icon: LucideIcons.moon,
+                        ),
+                    ],
+                  ),
+                ),
+                Pressable(
+                  onTap: onDelete,
+                  semanticLabel: 'Elimina sveglia',
+                  child: Icon(
+                    LucideIcons.trash2,
+                    size: 18,
+                    color: p.on(C.red),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

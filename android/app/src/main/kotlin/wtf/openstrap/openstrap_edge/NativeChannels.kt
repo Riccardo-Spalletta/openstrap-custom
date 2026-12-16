@@ -8,6 +8,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
@@ -26,6 +29,7 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 
 /**
  * Platform channels for the app. Registered on the long-lived engine at creation time
@@ -200,6 +204,13 @@ object NativeChannels {
                     }
                     "openOemAutostartSettings" -> {
                         result.success(openOemAutostartSettings(app))
+                    }
+                    "isScreenOn" -> {
+                        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+                        result.success(pm.isInteractive)
+                    }
+                    "listInstalledApps" -> {
+                        listInstalledApps(app, result)
                     }
                     else -> result.notImplemented()
                 }
@@ -637,6 +648,65 @@ object NativeChannels {
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
         }
         ctx.sendBroadcast(intent)
+    }
+
+    /**
+     * Enumerate launchable installed apps (package, label, 48x48 PNG icon bytes)
+     * on a background thread so the notification-rule picker never janks the UI.
+     */
+    private fun listInstalledApps(ctx: Context, result: MethodChannel.Result) {
+        Thread {
+            try {
+                val pm = ctx.packageManager
+                val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                @Suppress("DEPRECATION")
+                val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(
+                        launchIntent,
+                        PackageManager.ResolveInfoFlags.of(0L)
+                    )
+                } else {
+                    pm.queryIntentActivities(launchIntent, 0)
+                }
+
+                val seen = LinkedHashMap<String, Map<String, Any?>>()
+                for (ri in resolveInfos) {
+                    val pkg = ri.activityInfo?.packageName ?: continue
+                    if (pkg == ctx.packageName || seen.containsKey(pkg)) continue
+                    val label = try {
+                        ri.loadLabel(pm)?.toString()?.trim().takeIf { !it.isNullOrEmpty() } ?: pkg
+                    } catch (_: Exception) {
+                        pkg
+                    }
+                    val iconBytes: ByteArray? = try {
+                        val drawable = ri.loadIcon(pm)
+                        val size = 48
+                        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bmp)
+                        drawable.setBounds(0, 0, size, size)
+                        drawable.draw(canvas)
+                        val out = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                        bmp.recycle()
+                        out.toByteArray()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    seen[pkg] = mapOf(
+                        "package" to pkg,
+                        "label" to label,
+                        "icon" to iconBytes,
+                    )
+                }
+
+                val sorted = seen.values.sortedBy {
+                    (it["label"] as? String ?: "").lowercase()
+                }
+                ringHandler.post { result.success(sorted) }
+            } catch (_: Exception) {
+                ringHandler.post { result.success(emptyList<Map<String, Any?>>()) }
+            }
+        }.start()
     }
 
 }

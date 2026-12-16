@@ -109,8 +109,44 @@ class ActivityStore {
       (nowTs ?? DateTime.now().millisecondsSinceEpoch ~/ 1000) -
       pendingShownForSec;
 
+  /// Retires any still-pending nap suggestions that now overlap a stored main
+  /// sleep window (e.g. a fragment detected before the night settled, or a
+  /// night whose window expanded on a later derive). Kept idempotent and
+  /// bounded to the pending window so it adds negligible work on read.
+  Future<void> _retireOverlappingPendingNaps({int? nowTs}) async {
+    final floor = _pendingFloorTs(nowTs);
+    final pendingNaps = await db.query(
+      'activity_suggestions',
+      columns: ['id', 'start_ts', 'end_ts'],
+      where: "kind = 'nap' AND status = 'pending' AND end_ts >= ?",
+      whereArgs: [floor],
+    );
+    if (pendingNaps.isEmpty) return;
+    final toRetire = <String>[];
+    for (final row in pendingNaps) {
+      final s = (row['start_ts'] as num).toInt();
+      final e = (row['end_ts'] as num).toInt();
+      if (await overlapsMainSleep(db, s, e)) {
+        toRetire.add(row['id'] as String);
+      }
+    }
+    if (toRetire.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.transaction((tx) async {
+      for (final id in toRetire) {
+        await tx.update(
+          'activity_suggestions',
+          {'status': 'superseded', 'updated_at': now},
+          where: "id = ? AND status = 'pending'",
+          whereArgs: [id],
+        );
+      }
+    });
+  }
+
   Future<List<ActivitySuggestion>> pending({int? nowTs}) async {
     await migrateLegacy();
+    await _retireOverlappingPendingNaps(nowTs: nowTs);
     return [
       for (final r in await db.query(
         'activity_suggestions',
@@ -124,6 +160,7 @@ class ActivityStore {
 
   Future<int> pendingCount({int? nowTs}) async {
     await migrateLegacy();
+    await _retireOverlappingPendingNaps(nowTs: nowTs);
     return Sqflite.firstIntValue(
           await db.rawQuery(
             "SELECT COUNT(*) FROM activity_suggestions "
@@ -163,12 +200,25 @@ class ActivityStore {
   }
 
   /// Returns only genuinely NEW pending proposals, for one-time notification.
+  ///
+  /// [extraSleepWindows] carries main-sleep windows just computed by the
+  /// current derive pass (before `putDayResult` commits them to `day_result`).
+  /// Any pending or candidate nap overlapping those windows is retired and
+  /// never surfaced or notified.
   Future<List<ActivitySuggestion>> reconcile(
     ActivityKind kind,
-    List<Map<String, dynamic>> candidates,
-  ) async {
+    List<Map<String, dynamic>> candidates, {
+    List<({int startSec, int endSec})> extraSleepWindows = const [],
+  }) async {
     await migrateLegacy();
     return db.transaction((tx) async {
+      if (kind == ActivityKind.nap) {
+        for (final w in extraSleepWindows) {
+          if (w.endSec > w.startSec) {
+            await supersede(tx, ActivityKind.nap, w.startSec, w.endSec);
+          }
+        }
+      }
       final cutoff =
           (await tx.query('activity_review_meta')).single['activated_at']
               as int;
@@ -199,7 +249,10 @@ class ActivityStore {
         // A decided interval wins over every re-detection, including a merger
         // that now covers both a decided and a still-pending fragment.
         final decided = matches.where((m) => m['status'] != 'pending').toList();
-        final saved = await _overlapsSleep(tx, start, end);
+        final overlapsExtraSleep = extraSleepWindows.any(
+          (w) => w.endSec > w.startSec && start < w.endSec && end > w.startSec,
+        );
+        final saved = overlapsExtraSleep || await _overlapsSleep(tx, start, end);
         if (decided.isNotEmpty || saved) {
           for (final m in matches) {
             await tx.update(
@@ -367,16 +420,17 @@ class ActivityStore {
     int s,
     int e,
   ) async {
-    final day = dayLabelOf(DateTime.fromMillisecondsSinceEpoch(s * 1000));
+    final startDt = DateTime.fromMillisecondsSinceEpoch(s * 1000);
+    final prev = dayLabelOf(DateTime(startDt.year, startDt.month, startDt.day - 1));
     final end = DateTime.fromMillisecondsSinceEpoch(e * 1000);
-    // An evening interval can overlap the main sleep owned by tomorrow's
-    // wake date. Walk calendar dates rather than adding a fixed 24 hours.
+    // Walk calendar dates across [prev, next] so late-evening, midnight, and
+    // DST-shifted sleep windows are always caught.
     final next = dayLabelOf(DateTime(end.year, end.month, end.day + 1));
     final nights = await tx.rawQuery(
       '''SELECT d.* FROM day_result d
       WHERE d.day_id BETWEEN ? AND ? AND d.algo_version =
         (SELECT MAX(r.algo_version) FROM day_result r WHERE r.day_id = d.day_id AND r.algo_version <= ?)''',
-      [day, next, kAlgoVersion],
+      [prev, next, kAlgoVersion],
     );
     return [
       for (final r in nights) jsonDecode(r['payload_json'] as String) as Map,

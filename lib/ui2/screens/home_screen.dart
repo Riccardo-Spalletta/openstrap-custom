@@ -39,7 +39,7 @@ import 'package:provider/provider.dart';
 import '../../ai/briefing.dart'
     show Briefing, BriefingPeriod, BriefingStore, currentBriefingPeriod, resolveBriefingToShow;
 import '../../compute/body_battery.dart'
-    show computeBodyBattery, extractSleepBatteryContext;
+    show BodyBatteryCarryOver, computeBodyBattery, extractSleepBatteryContext;
 import '../../compute/findings.dart'
     show
         isRecentFindingDate,
@@ -80,6 +80,8 @@ import '../guides/help_entry.dart';
 import 'ai_briefing.dart' show AiBriefingScreen;
 import 'body_battery_card.dart' show BodyBatteryCard;
 import 'coach.dart';
+import 'day_body_battery.dart' show DayBodyBatteryScreen;
+import 'day_heart_rate.dart' show DayHeartRateScreen;
 import 'detected_activities.dart';
 import 'day_timeline.dart' show DayTimelineScreen;
 import 'metric_detail.dart';
@@ -1829,6 +1831,10 @@ class HomeData {
   final int? wakeTs;
   final int napMin;
 
+  /// Yesterday's waking-day context when today has no sleep or readiness yet
+  /// (e.g. still awake after midnight before going to bed).
+  final BodyBatteryCarryOver? batteryCarryOver;
+
   const HomeData({
     this.name,
     this.dayId,
@@ -1855,6 +1861,7 @@ class HomeData {
     this.sleepProvisional = false,
     this.wakeTs,
     this.napMin = 0,
+    this.batteryCarryOver,
   });
 
   /// The three illness fields, replaced together. Test-facing sugar, and they
@@ -1878,6 +1885,7 @@ class HomeData {
         sleepProvisional: sleepProvisional,
         wakeTs: wakeTs,
         napMin: napMin,
+        batteryCarryOver: batteryCarryOver,
         heldOverNight: heldOverNight,
         illnessState: state,
         illnessDay: day,
@@ -2010,14 +2018,51 @@ class HomeData {
     final readiness = recoveryState == 'provisional'
         ? metricOf(d('readiness_provisional'))
         : overnightMetric(today, d('readiness'), l);
+    final todayDay = (today['status'] as Map?)?['today_day']?.toString();
     final absentDiag = readiness.value != null
         ? null
-        : await LocalDb.readinessAbsentDiag(
-            (today['status'] as Map?)?['today_day']?.toString());
+        : await LocalDb.readinessAbsentDiag(todayDay);
+
+    // Still awake after midnight (before sleeping): today has neither readiness
+    // nor sleep yet, while [heldOver] is yesterday (diff == 1 calendar day).
+    // Load yesterday's already-stored day bundle so Body Battery can continue
+    // draining realistically until tonight's sleep is recorded.
+    BodyBatteryCarryOver? batteryCarryOver;
+    final heldOverDt = heldOver == null ? null : DateTime.tryParse(heldOver);
+    final todayDt = todayDay == null ? null : DateTime.tryParse(todayDay);
+    if (readiness.value == null &&
+        sleepMin.value == null &&
+        heldOver != null &&
+        heldOverDt != null &&
+        todayDt != null &&
+        calendarDaysBetween(heldOverDt, todayDt) == 1) {
+      try {
+        final (prevOverview, prevStrain, prevSleep) =
+            await repo.sharingDayReads(() async => (
+                  await repo.getDayOverview(heldOver),
+                  await repo.getDayStrain(heldOver),
+                  await repo.getDaySleepV2(heldOver),
+                ));
+        final prevCtx = extractSleepBatteryContext(prevSleep);
+        final prevReadiness = metricOf(prevOverview['readiness']).value?.toDouble();
+        final prevSleepMin = metricOf(prevSleep['duration_min']).value?.toDouble();
+        if (prevReadiness != null || prevSleepMin != null) {
+          batteryCarryOver = BodyBatteryCarryOver(
+            dayId: heldOver,
+            readiness: prevReadiness,
+            sleepMin: prevSleepMin,
+            sleepNeedMin: metricOf(prevSleep['need_min']).value?.toDouble(),
+            strain: metricOf(prevStrain['strain']).value?.toDouble(),
+            wakeTs: prevCtx.wakeTs,
+            napMin: prevCtx.napMin,
+          );
+        }
+      } catch (_) {}
+    }
 
     return HomeData(
       name: profile['name']?.toString(),
-      dayId: (today['status'] as Map?)?['today_day']?.toString(),
+      dayId: todayDay,
       heldOverNight: heldOver,
       illnessState: illness is Map ? illness['state']?.toString() : null,
       illnessDay: illness is Map ? illness['date']?.toString() : null,
@@ -2032,6 +2077,7 @@ class HomeData {
       sleepProvisional: sleepProvisional,
       wakeTs: batSleep.wakeTs,
       napMin: batSleep.napMin,
+      batteryCarryOver: batteryCarryOver,
       rhr: overnightMetric(today, d('resting_hr'), l),
       steps: metricOf(d('steps')),
       calories: metricOf(d('calories')),
@@ -2596,7 +2642,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
           const SizedBox(height: S.x3),
         ],
         LiveHrCard(
-          onTap: () => go(c, const MetricDetail('resting_hr')),
+          onTap: () => go(c, DayHeartRateScreen(day: _day)),
         ),
         const SizedBox(height: S.x3),
       ],
@@ -2621,6 +2667,24 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
         isToday && (widget.workoutLive ?? workoutLiveOf(c))
             ? workoutHoldCard(l)
             : _bareStatusCard(c, d, l, pastDay: !isToday),
+        if (isToday && d.batteryCarryOver != null) ...[
+          const SizedBox(height: S.x3),
+          BodyBatteryCard(
+            onTap: () => go(c, DayBodyBatteryScreen(day: _day)),
+            reading: computeBodyBattery(
+              readiness: d.readiness.value?.toDouble(),
+              sleepMin: d.sleepMin.value?.toDouble(),
+              sleepNeedMin: d.sleepNeedMin.value?.toDouble(),
+              strain: d.strain.value?.toDouble(),
+              strainTarget: (d.strainTarget?['value'] as num?)?.toDouble(),
+              napMin: d.napMin,
+              wakeTs: d.wakeTs,
+              now: widget.now,
+              isPastDay: false,
+              carryOver: d.batteryCarryOver,
+            ),
+          ),
+        ],
         // The first morning is exactly when "when do I get numbers?" is
         // loudest.
         if (firstWeeks) ...[
@@ -2697,6 +2761,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
         const SizedBox(height: S.x3),
         const DetectedActivitiesCard(),
         BodyBatteryCard(
+          onTap: () => go(c, DayBodyBatteryScreen(day: _day)),
           reading: computeBodyBattery(
             readiness: d.readiness.value?.toDouble(),
             sleepMin: d.sleepMin.value?.toDouble(),
@@ -2707,6 +2772,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
             wakeTs: d.wakeTs,
             now: widget.now,
             isPastDay: !isToday,
+            carryOver: isToday ? d.batteryCarryOver : null,
           ),
         ),
         const CommunityNudge(),

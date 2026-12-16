@@ -187,6 +187,32 @@ void main() {
       expect(ctx.wakeTs, 1797318000);
       expect(ctx.napMin, 45);
     });
+
+    test('past-midnight pre-sleep continues from yesterday carryOver', () {
+      final yesterdayWake = DateTime(2026, 12, 15, 8, 0);
+      final lateNightNow = DateTime(2026, 12, 16, 2, 0); // 18h awake
+      final r = computeBodyBattery(
+        readiness: null,
+        sleepMin: null,
+        strain: 0.3, // tiny post-midnight strain
+        strainTarget: 14.0,
+        now: lateNightNow,
+        carryOver: BodyBatteryCarryOver(
+          dayId: '2026-12-15',
+          readiness: 70,
+          strain: 8.7,
+          wakeTs: yesterdayWake.millisecondsSinceEpoch ~/ 1000,
+        ),
+      );
+
+      expect(r.isEmpty, isFalse);
+      expect(r.isCarryOver, isTrue);
+      expect(r.carryOverDay, '2026-12-15');
+      expect(r.morningCharge, 76); // 20 + 0.8 * 70
+      expect(r.hoursAwake, closeTo(18.0, 0.01));
+      expect(r.strainValue, closeTo(9.0, 0.01)); // 8.7 + 0.3
+      expect(r.score, inInclusiveRange(20, 35));
+    });
   });
 
   group('BodyBatteryCard widget', () {
@@ -244,6 +270,55 @@ void main() {
 
       expect(find.text('STIMA'), findsOneWidget);
       expect(find.textContaining('stima sonno'), findsOneWidget);
+    });
+  });
+
+  group('computeBodyBatteryCurve', () {
+    test('returns empty list for absent reading', () {
+      expect(
+        computeBodyBatteryCurve(reading: const BodyBatteryReading.absent()),
+        isEmpty,
+      );
+    });
+
+    test('recharges during sleep, drops faster during workout, recovers in nap, ends at score',
+        () {
+      final reading = computeBodyBattery(
+        readiness: 85,
+        strain: 14.0,
+        strainTarget: 14.0,
+        napMin: 40,
+        wakeTs: DateTime(2026, 12, 15, 7, 0).millisecondsSinceEpoch ~/ 1000,
+        now: DateTime(2026, 12, 15, 20, 0),
+      );
+      final curve = computeBodyBatteryCurve(
+        reading: reading,
+        restingHr: 55,
+        hrByMinute: {
+          for (var m = 18 * 60; m <= 19 * 60; m++) m: 155,
+        },
+        periods: const [
+          BodyBatteryPeriod(startMin: 30, endMin: 7 * 60, isSleep: true),
+          BodyBatteryPeriod(startMin: 14 * 60, endMin: 14 * 60 + 40, isNap: true),
+          BodyBatteryPeriod(startMin: 18 * 60, endMin: 19 * 60, isWorkout: true),
+        ],
+        maxMinute: 20 * 60,
+      );
+
+      expect(curve, hasLength(20 * 60 + 1));
+      // Sleep increases battery up to morning charge at 07:00
+      expect(curve[7 * 60].value, reading.morningCharge);
+      expect(curve[7 * 60].value, greaterThan(curve[30].value));
+      // Nap produces a positive recharge delta
+      final napDelta = bodyBatterySpanDelta(curve, 14 * 60, 14 * 60 + 40);
+      expect(napDelta, isNotNull);
+      expect(napDelta!, greaterThan(0));
+      // Workout drops steeper than a quiet hour
+      final quietDrop = curve[10 * 60].value - curve[11 * 60].value;
+      final workoutDrop = curve[18 * 60].value - curve[19 * 60].value;
+      expect(workoutDrop, greaterThan(quietDrop));
+      // Final point matches the day's score
+      expect(curve.last.value, reading.score);
     });
   });
 }

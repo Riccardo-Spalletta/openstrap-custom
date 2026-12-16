@@ -38,6 +38,19 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// Metadata for an installed Android app, returned by [AndroidBackground.listInstalledApps].
+class InstalledAppInfo {
+  const InstalledAppInfo({
+    required this.packageName,
+    required this.label,
+    this.iconBytes,
+  });
+
+  final String packageName;
+  final String label;
+  final Uint8List? iconBytes;
+}
+
 class AndroidBackground {
   static const _ch = MethodChannel('openstrap/android_background');
 
@@ -159,6 +172,46 @@ class AndroidBackground {
       debugPrint('[android-bg] OEM autostart settings: $outcome');
     } catch (e) {
       debugPrint('[android-bg] OEM autostart settings failed: $e');
+    }
+  }
+
+  /// Whether the phone display is currently interactive (screen on).
+  /// Defaults to false on iOS or error so "only when screen is off" rules fail
+  /// safely toward firing rather than silently dropping alerts if the OS check fails.
+  static Future<bool> isScreenOn() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _ch.invokeMethod<bool>('isScreenOn') == true;
+    } catch (e) {
+      debugPrint('[android-bg] isScreenOn failed: $e');
+      return false;
+    }
+  }
+
+  /// List all launchable installed Android apps with their real label and 48px
+  /// PNG icon. Returns an empty list on iOS or error.
+  static Future<List<InstalledAppInfo>> listInstalledApps() async {
+    if (!Platform.isAndroid) return const [];
+    try {
+      final raw = await _ch.invokeMethod<List<dynamic>>('listInstalledApps');
+      if (raw == null) return const [];
+      final apps = <InstalledAppInfo>[];
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final pkg = item['package'];
+        final label = item['label'];
+        if (pkg is! String || pkg.isEmpty) continue;
+        final iconRaw = item['icon'];
+        apps.add(InstalledAppInfo(
+          packageName: pkg,
+          label: (label is String && label.isNotEmpty) ? label : pkg,
+          iconBytes: iconRaw is Uint8List ? iconRaw : null,
+        ));
+      }
+      return apps;
+    } catch (e) {
+      debugPrint('[android-bg] listInstalledApps failed: $e');
+      return const [];
     }
   }
 }

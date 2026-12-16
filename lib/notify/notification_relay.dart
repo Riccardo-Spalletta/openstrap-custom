@@ -1,14 +1,22 @@
-// notification_relay.dart — relay selected phone-app notifications to the strap as
-// a haptic buzz. ANDROID ONLY: it rides Android's NotificationListenerService (the
-// `notification_listener_service` plugin). iOS has no API to observe other apps'
-// notifications, so on iOS this whole feature is inert and the UI never shows it.
+// notification_relay.dart — BuzzKill-style notification → strap vibration rule
+// engine and Android NotificationListenerService bridge.
 //
-// Flow: user grants "Notification access" + picks apps → we subscribe to the system
-// notification stream → for each NEW notification whose package is on the allow-list,
-// we buzz the band (Cmd.runHapticsPattern, via the injected callback). Same persisted
-// ChangeNotifier idiom as GestureSettings/ThemeController so the settings UI is live.
+// ANDROID ONLY: rides Android's NotificationListenerService (`notification_listener_service`).
+// iOS has no API to observe other apps' notifications, so on iOS this feature is inert.
+//
+// Flow:
+//   1. User grants "Notification access" and configures priority-ordered rules
+//      ("Quando ricevo una notifica da [App] che [condizioni] allora [pattern]").
+//   2. Every non-ongoing notification is logged in a local in-RAM ring buffer
+//      (last 40 entries, never persisted or uploaded) so the user can inspect
+//      recent notifications and build a rule with 1 tap.
+//   3. Rules are evaluated top-to-bottom; the first matching rule wins and fires
+//      its WHOOP native haptic pattern (1×..5× or continuous loop).
+//   4. Continuous loops stop on: band double-tap, dismissing the triggering
+//      notification, tapping "Ferma" in the app, or a 60s safety timeout.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
 
@@ -18,41 +26,48 @@ import 'package:notification_listener_service/notification_event.dart';
 import 'package:notification_listener_service/notification_listener_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../ble/android_background.dart';
+import '../models/notification_rule.dart';
 import 'notification_prefs.dart';
 
 class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   NotificationRelay({
     required this.buzz,
     required this.isConnected,
+    Future<bool> Function(int pattern)? buzzPattern,
     Future<bool> Function()? quietNow,
-  }) : quietNow = quietNow ?? _appQuietNow;
+    Future<bool> Function()? isScreenOn,
+    DateTime Function()? now,
+  })  : _buzzPattern = buzzPattern,
+        quietNow = quietNow ?? _appQuietNow,
+        _isScreenOn = isScreenOn ?? AndroidBackground.isScreenOn,
+        _now = now ?? DateTime.now;
 
   // The plugin's own MethodChannel. v1.0.0's Dart API doesn't expose the native
   // rebind/health handlers, so we invoke them directly to self-heal when Android
-  // unbinds the NotificationListenerService (it does this routinely over time).
+  // unbinds the NotificationListenerService.
   static const MethodChannel _pluginChannel =
       MethodChannel('x-slayer/notifications_channel');
-  // 15 min, not 120 s: the heal is a belt-and-braces rebind for a listener
-  // Android rarely unbinds, foreground resume already heals eagerly, and a
-  // missed buzz during the window costs nothing — while the timer itself ran
-  // a platform-channel round trip forever in an always-alive process.
-  // 120 s. The active-gate above already confines this timer to installs that
-  // actually use the relay, so the drain saved by a longer period is small
-  // and the cost is silent non-buzzing for up to the whole interval.
   static const Duration _healEvery = Duration(seconds: 120);
   Timer? _healTimer;
 
-  /// Fire the strap haptic. Wired by AppState to `engine.buzz()`. Best-effort.
+  /// Fire the default strap haptic (legacy fallback for tests).
   final Future<void> Function() buzz;
+
+  /// Fire a specific native WHOOP haptic pattern (0=normal, 1=alarm, 2=fast).
+  final Future<bool> Function(int pattern)? _buzzPattern;
 
   /// Whether the band is currently connected (no point buzzing nothing).
   final bool Function() isConnected;
 
-  /// Whether the app's quiet hours are in force right now. The listener is
-  /// handed every post, including the ones the phone's own Do Not Disturb or
-  /// Bedtime mode silences, so without this a group chat buzzed the wrist all
-  /// night while the band was measuring the sleep it interrupted.
+  /// Whether the app's quiet hours are in force right now.
   final Future<bool> Function() quietNow;
+
+  /// Whether the phone display is currently interactive (screen on).
+  final Future<bool> Function() _isScreenOn;
+
+  /// Clock injection for deterministic tests.
+  final DateTime Function() _now;
 
   static Future<bool> _appQuietNow() async {
     final prefs = await NotificationPrefs.load();
@@ -63,14 +78,18 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   static const _kEnabled = 'notif_relay_enabled';
   static const _kPackages = 'notif_relay_packages';
   static const _kSeen = 'notif_relay_seen';
+  static const _kRules = 'notif_relay_rules_v1';
 
-  /// How many apps the "seen" list remembers. A phone posts from a long tail
-  /// of packages over a week; past this the list stops being a list you can
-  /// read.
+  /// How many apps the "seen" list remembers.
   static const int maxSeen = 60;
 
-  /// Only Android can observe other apps' notifications. Everything below is a
-  /// no-op when this is false, and the UI hides the feature entirely.
+  /// How many recent notifications the in-RAM History tab keeps.
+  static const int maxHistory = 40;
+
+  /// Safety cap for any continuous vibration loop.
+  static const Duration loopSafetyTimeout = Duration(seconds: 60);
+
+  /// Only Android can observe other apps' notifications.
   bool get supported => Platform.isAndroid;
 
   bool _enabled = false;
@@ -79,61 +98,126 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   bool _granted = false;
   bool get permissionGranted => _granted;
 
-  /// Packages that have actually posted a notification while the listener was
-  /// running, most recent first. This is what the picker offers.
-  ///
-  /// The alternative — enumerating installed apps — needs QUERY_ALL_PACKAGES,
-  /// which was deliberately removed from the manifest with `tools:node=remove`
-  /// as the most policy-expensive permission there is. It is also the worse
-  /// list: two hundred packages to scroll, against the dozen that actually
-  /// interrupt you.
-  final List<String> _seen = [];
+  // ── Seen & Installed Apps ──────────────────────────────────────────────────
 
-  /// Per-package icon, straight off the notification the OS handed us. RAM
-  /// only, deliberately: the packages persist, the bitmaps do not, and a
-  /// freshly-launched app simply shows names until each one posts again.
+  final List<String> _seen = [];
   final Map<String, Uint8List> _icons = {};
+  final Map<String, String> _installedLabels = {};
+  List<InstalledAppInfo> _installedApps = const [];
+  bool _loadingApps = false;
 
   List<String> get seenPackages => List.unmodifiable(_seen);
+  List<InstalledAppInfo> get installedApps => _installedApps;
+  bool get loadingApps => _loadingApps;
   Uint8List? iconFor(String pkg) => _icons[pkg];
+
+  /// Real installed app name if loaded, otherwise readable package fallback.
+  String displayNameFor(String pkg) => _installedLabels[pkg] ?? appLabel(pkg);
+
+  /// Load all launchable installed Android apps (with icons) once per session,
+  /// or refresh if [force] is true.
+  Future<void> loadInstalledApps({bool force = false}) async {
+    if (!supported) return;
+    if (_loadingApps) return;
+    if (!force && _installedApps.isNotEmpty) return;
+    _loadingApps = true;
+    notifyListeners();
+    try {
+      final list = await AndroidBackground.listInstalledApps();
+      _installedApps = List.unmodifiable(list);
+      for (final app in list) {
+        _installedLabels[app.packageName] = app.label;
+        if (app.iconBytes != null && app.iconBytes!.isNotEmpty) {
+          _icons[app.packageName] = app.iconBytes!;
+        }
+      }
+    } finally {
+      _loadingApps = false;
+      notifyListeners();
+    }
+  }
+
+  // ── Legacy allow-list (kept for backwards-compat & tests) ─────────────────
 
   final Set<String> _packages = {};
   Set<String> get packages => _packages;
   bool isAppEnabled(String pkg) => _packages.contains(pkg);
   int get appCount => _packages.length;
 
-  /// True only when everything needed to actually buzz is in place.
-  bool get active => supported && _enabled && _granted && _packages.isNotEmpty;
+  // ── BuzzKill Rules ─────────────────────────────────────────────────────────
 
-  /// Whether the listener runs. NOT [active]: with zero apps picked the
-  /// listener is the only thing that fills the picker, so gating it on a
-  /// picked app meant a fresh install could never pick its first one.
+  List<NotificationRule> _rules = const [];
+  List<NotificationRule> get rules => List.unmodifiable(_rules);
+  int get enabledRuleCount => _rules.where((r) => r.enabled).length;
+
+  /// True only when everything needed to actually buzz is in place.
+  bool get active =>
+      supported &&
+      _enabled &&
+      _granted &&
+      (_rules.any((r) => r.enabled) || _packages.isNotEmpty);
+
+  /// Whether the listener runs. Stays active even with 0 rules so the History
+  /// tab and seen-apps list populate immediately.
   bool get _listening => supported && _enabled && _granted;
 
+  // ── In-RAM Notification History (never persisted) ─────────────────────────
+
+  final List<NotificationHistoryEntry> _history = [];
+  List<NotificationHistoryEntry> get history => List.unmodifiable(_history);
+
+  void clearHistory() {
+    if (_history.isEmpty) return;
+    _history.clear();
+    notifyListeners();
+  }
+
+  // ── Active Loop State (stoppable via double-tap, dismiss, or UI button) ───
+
+  int _playbackGeneration = 0;
+  String? _activeLoopRuleId;
+  String? _activeLoopSummary;
+  String? _activeLoopPackage;
+  int _historySeq = 0;
+
+  bool get isLooping => _activeLoopRuleId != null;
+  String? get activeLoopRuleId => _activeLoopRuleId;
+  String? get activeLoopSummary => _activeLoopSummary;
+  String? get activeLoopPackage => _activeLoopPackage;
+
+  /// Immediately stop any running vibration loop or multi-repeat sequence.
+  void stopActiveLoop() {
+    _playbackGeneration++;
+    if (_activeLoopRuleId != null) {
+      _activeLoopRuleId = null;
+      _activeLoopSummary = null;
+      _activeLoopPackage = null;
+      notifyListeners();
+    }
+  }
+
+  // ── Cooldowns & Stream State ───────────────────────────────────────────────
+
   StreamSubscription<ServiceNotificationEvent>? _sub;
-  // Per-package de-dupe: ignore repeat posts of the same app within this window
-  // (apps re-post the same notification as it updates), plus a global floor so a
-  // burst never machine-guns the strap.
   final Map<String, int> _lastBuzzMs = {};
-  // Bumped when the relay is switched off, so a post already waiting on the
-  // quiet-hours read does not buzz after it.
+  final Map<String, int> _lastRuleFireMs = {};
   int _offGeneration = 0;
   int _lastAnyBuzzMs = 0;
   static const _perAppCooldownMs = 4000;
   static const _globalFloorMs = 800;
 
-  /// Load saved state, refresh permission, and start listening if active. Call
-  /// once at startup. No-op on iOS.
+  /// Load saved state, refresh permission, and start listening if active.
   Future<void> bootstrap() async {
     if (!supported) return;
     WidgetsBinding.instance.addObserver(this);
     await reloadFromPrefs();
   }
 
-  /// Adopt imported relay settings without registering another observer.
+  /// Adopt saved or imported relay settings without registering another observer.
   Future<void> reloadFromPrefs() async {
     if (!supported) return;
     _offGeneration++;
+    stopActiveLoop();
     final prefs = await SharedPreferences.getInstance();
     _enabled = prefs.getBool(_kEnabled) ?? false;
     _packages
@@ -142,19 +226,210 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     _seen
       ..clear()
       ..addAll(prefs.getStringList(_kSeen) ?? const []);
-    // An app already on the allow-list belongs in the picker whether or not it
-    // has posted since launch — otherwise turning the feature on and reopening
-    // the screen shows an empty list with your choices invisibly still active.
     for (final p in _packages) {
       if (!_seen.contains(p)) _seen.add(p);
     }
+
+    final rawRules = prefs.getString(_kRules);
+    if (rawRules != null) {
+      _rules = _decodeRules(rawRules);
+    } else if (_packages.isNotEmpty) {
+      // Seamless one-time migration from legacy app-list toggle to a BuzzKill rule.
+      _rules = [
+        NotificationRule(
+          id: 'migrated_legacy_apps',
+          enabled: true,
+          appMode: AppMatchMode.include,
+          packages: _packages.toList()..sort(),
+          conditions: const [TextCondition()],
+          vibration: NativeVibrationType.normal,
+          repeatCount: 1,
+          loop: false,
+          cooldownSec: 4,
+        ),
+      ];
+      _packages.clear();
+      await prefs.setString(_kRules, _encodeRules(_rules));
+      await prefs.setStringList(_kPackages, const []);
+    } else {
+      _rules = const [];
+    }
+
     await refreshPermission();
     _resync();
     notifyListeners();
   }
 
-  // The OS can unbind the listener and kill our stream while we're backgrounded.
-  // On every foreground return, re-check the grant and force the listener back.
+  static List<NotificationRule> _decodeRules(String raw) {
+    if (raw.trim().isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((m) => NotificationRule.fromJson(m.cast<String, dynamic>()))
+            .toList(growable: false);
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  static String _encodeRules(List<NotificationRule> rules) =>
+      jsonEncode(rules.map((r) => r.toJson()).toList(growable: false));
+
+  Future<void> _saveRules(List<NotificationRule> next) async {
+    _rules = List.unmodifiable(next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kRules, _encodeRules(_rules));
+    _resync();
+    notifyListeners();
+  }
+
+  /// Add a new rule (appended to the end of the priority list).
+  Future<void> addRule(NotificationRule rule) async {
+    final next = [..._rules.where((r) => r.id != rule.id), rule];
+    await _saveRules(next);
+  }
+
+  /// Replace an existing rule in-place (preserving its priority position).
+  Future<void> updateRule(NotificationRule rule) async {
+    final idx = _rules.indexWhere((r) => r.id == rule.id);
+    if (idx < 0) {
+      await addRule(rule);
+      return;
+    }
+    final next = [..._rules];
+    next[idx] = rule;
+    await _saveRules(next);
+  }
+
+  /// Delete a rule by ID. Stops any active loop belonging to it.
+  Future<void> deleteRule(String id) async {
+    if (_activeLoopRuleId == id) stopActiveLoop();
+    _lastRuleFireMs.remove(id);
+    final next = _rules.where((r) => r.id != id).toList(growable: false);
+    await _saveRules(next);
+  }
+
+  /// Enable or disable a single rule.
+  Future<void> toggleRule(String id, bool enabled) async {
+    if (!enabled && _activeLoopRuleId == id) stopActiveLoop();
+    final next = [
+      for (final r in _rules)
+        if (r.id == id) r.copyWith(enabled: enabled) else r,
+    ];
+    await _saveRules(next);
+  }
+
+  /// Move a rule from [fromIndex] to [toIndex] to adjust evaluation priority.
+  Future<void> moveRule(int fromIndex, int toIndex) async {
+    if (fromIndex < 0 || fromIndex >= _rules.length) return;
+    if (toIndex < 0 || toIndex >= _rules.length) return;
+    if (fromIndex == toIndex) return;
+    final next = [..._rules];
+    final item = next.removeAt(fromIndex);
+    next.insert(toIndex, item);
+    await _saveRules(next);
+  }
+
+  /// Test a single WHOOP native pattern directly on the band.
+  Future<bool> testNativePattern(NativeVibrationType type) async {
+    if (!isConnected()) return false;
+    stopActiveLoop();
+    return _fireSinglePattern(type);
+  }
+
+  /// Preview a rule's exact vibration action (single, multi-repeat, or loop) on
+  /// the connected band.
+  Future<bool> testRule(NotificationRule rule) => playRuleAction(rule);
+
+  /// Execute a rule's vibration action on the strap.
+  /// Returns true if the band was connected and playback started.
+  Future<bool> playRuleAction(
+    NotificationRule rule, {
+    String? triggerPackage,
+  }) async {
+    if (!isConnected()) return false;
+    final gen = ++_playbackGeneration;
+    if (rule.loop) {
+      _activeLoopRuleId = rule.id;
+      _activeLoopSummary = rule.describeSentence(displayNameFor);
+      _activeLoopPackage = triggerPackage;
+      notifyListeners();
+      unawaited(_runLoop(gen, rule));
+      return true;
+    }
+
+    if (_activeLoopRuleId != null) {
+      _activeLoopRuleId = null;
+      _activeLoopSummary = null;
+      _activeLoopPackage = null;
+      notifyListeners();
+    }
+
+    final count = rule.repeatCount.clamp(1, 5);
+    if (count == 1) {
+      return _fireSinglePattern(rule.vibration);
+    }
+    unawaited(_runRepeats(gen, rule, count));
+    return true;
+  }
+
+  Future<bool> _fireSinglePattern(NativeVibrationType type) async {
+    try {
+      final bp = _buzzPattern;
+      if (bp != null) {
+        return await bp(type.patternCode);
+      }
+      await buzz();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _runRepeats(int gen, NotificationRule rule, int count) async {
+    final pauseMs = rule.vibration.waveformMs + 450;
+    for (var i = 0; i < count; i++) {
+      if (_playbackGeneration != gen || !isConnected()) return;
+      await _fireSinglePattern(rule.vibration);
+      if (i + 1 < count) {
+        await _interruptibleWait(gen, pauseMs);
+      }
+    }
+  }
+
+  Future<void> _runLoop(int gen, NotificationRule rule) async {
+    final deadline = _now().add(loopSafetyTimeout);
+    final cycleWaitMs = rule.vibration.waveformMs + 600;
+    try {
+      while (_playbackGeneration == gen &&
+          isConnected() &&
+          _now().isBefore(deadline)) {
+        final ok = await _fireSinglePattern(rule.vibration);
+        if (!ok || _playbackGeneration != gen) break;
+        await _interruptibleWait(gen, cycleWaitMs);
+      }
+    } finally {
+      if (_playbackGeneration == gen && _activeLoopRuleId != null) {
+        _activeLoopRuleId = null;
+        _activeLoopSummary = null;
+        _activeLoopPackage = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _interruptibleWait(int gen, int totalMs) async {
+    final chunks = (totalMs / 50).ceil();
+    for (var c = 0; c < chunks; c++) {
+      if (_playbackGeneration != gen || !isConnected()) return;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
+  // ── Lifecycle & Permissions ────────────────────────────────────────────────
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && supported) {
@@ -165,8 +440,6 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Re-query the OS "Notification access" grant (it can change while we're
-  /// backgrounded — user revokes it in Settings). Returns the current value.
   Future<bool> refreshPermission() async {
     if (!supported) return false;
     try {
@@ -178,8 +451,6 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     return _granted;
   }
 
-  /// Open the system Notification-access settings page and return once the user
-  /// comes back. We re-read the real grant rather than trusting the return value.
   Future<bool> requestPermission() async {
     if (!supported) return false;
     try {
@@ -193,7 +464,10 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> setEnabled(bool on) async {
     if (!supported || on == _enabled) return;
     _enabled = on;
-    if (!on) _offGeneration++;
+    if (!on) {
+      _offGeneration++;
+      stopActiveLoop();
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kEnabled, on);
     _resync();
@@ -213,14 +487,7 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  // Subscribe only when the feature can actually do something; otherwise tear the
-  // stream down so we're not holding a system callback for nothing. Also runs a
-  // periodic heal so a system-unbound listener gets re-armed while we're alive.
   void _resync() {
-    // Off whenever the relay is off or ungranted, so an install that never
-    // turned it on holds no stream and no heal timer. On with zero apps
-    // picked: those posts are what the picker is built from (see
-    // [_onNotification]); the buzz itself stays gated on the allow-list.
     final shouldListen = _listening;
     if (shouldListen) {
       _startListening();
@@ -238,8 +505,6 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     try {
       _sub = NotificationListenerService.notificationsStream.listen(
         _onNotification,
-        // If the stream errors or closes, drop it and let the next _resync/heal
-        // re-arm — a dead subscription must never silently stay dead.
         onError: (_) {
           _sub?.cancel();
           _sub = null;
@@ -252,47 +517,42 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {/* stream unavailable — stay inert */}
   }
 
-  // Ask the native side whether the listener is still bound; if not, force a
-  // rebind + reconnect via the plugin's (Dart-unexposed) handlers. All best-effort
-  // — older plugin builds or pre-API-24 devices simply no-op.
   Future<void> _heal() async {
     if (!_listening) return;
-    _startListening(); // re-arm the Dart stream if it died
+    _startListening();
     try {
       final connected =
           await _pluginChannel.invokeMethod<bool>('isServiceConnected') ?? true;
       if (!connected) {
-        try { await _pluginChannel.invokeMethod('forceRequestRebind'); } catch (_) {}
-        try { await _pluginChannel.invokeMethod('reconnectService'); } catch (_) {}
+        try {
+          await _pluginChannel.invokeMethod('forceRequestRebind');
+        } catch (_) {}
+        try {
+          await _pluginChannel.invokeMethod('reconnectService');
+        } catch (_) {}
       }
     } catch (_) {/* handler absent on this plugin build — ignore */}
   }
 
-  /// Remember that [pkg] notifies, so the picker has something to offer.
-  ///
-  /// Persisted only when the package is NEW: the in-memory order changes on
-  /// every ping and a SharedPreferences write per notification would be a
-  /// disk write per notification.
   @visibleForTesting
   void noteSeen(String pkg, Uint8List? icon) {
     if (icon != null && icon.isNotEmpty) _icons[pkg] = icon;
     final known = _seen.remove(pkg);
     _seen.insert(0, pkg);
     if (_seen.length > maxSeen) {
-      // Oldest first, but an ARMED app is never evicted. The picker is built
-      // from this list, so dropping one you turned ON leaves it buzzing the
-      // strap with no row to turn it off from — a thing that keeps acting on
-      // you with no way to stop it. The bound survives: the overflow is at most
-      // the apps you chose yourself.
+      final referencedByRules = <String>{
+        for (final r in _rules) ...r.packages,
+      };
       for (var i = _seen.length - 1; i >= 0 && _seen.length > maxSeen; i--) {
-        if (!_packages.contains(_seen[i])) _seen.removeAt(i);
+        final candidate = _seen[i];
+        if (!_packages.contains(candidate) &&
+            !referencedByRules.contains(candidate)) {
+          _seen.removeAt(i);
+        }
       }
-      // The icons go with them. `_seen` is bounded, `_icons` was not — an
-      // evicted package left its bitmap resident for the life of the process,
-      // and on a phone with a lot of chatty apps that is the picker's whole
-      // icon set held for a list it is no longer on.
-      // ponytail: O(n) scan over 60 entries, only on eviction.
-      _icons.removeWhere((k, _) => !_seen.contains(k));
+      _icons.removeWhere(
+        (k, _) => !_seen.contains(k) && !_installedLabels.containsKey(k),
+      );
     }
     if (!known) {
       SharedPreferences.getInstance()
@@ -302,18 +562,112 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  void _recordHistory(NotificationHistoryEntry entry) {
+    _history.insert(0, entry);
+    if (_history.length > maxHistory) {
+      _history.removeRange(maxHistory, _history.length);
+    }
+    notifyListeners();
+  }
+
   void _onNotification(ServiceNotificationEvent e) {
-    // Only fresh, user-facing posts: skip removals and persistent/ongoing ones
-    // (media players, foreground-service notifications) — those aren't "a ping".
-    if (e.hasRemoved || e.onGoing) return;
+    // Dismissing the notification that started a vibration loop stops the loop.
+    if (e.hasRemoved) {
+      if (isLooping &&
+          _activeLoopPackage != null &&
+          e.packageName == _activeLoopPackage) {
+        stopActiveLoop();
+      }
+      return;
+    }
+    if (e.onGoing) return;
     final pkg = e.packageName;
     if (pkg.isEmpty) return;
-    // BEFORE the allow-list check: an app you have not chosen yet is exactly
-    // the one the picker needs to be able to offer you.
+
     noteSeen(pkg, e.appIcon);
+
+    final incoming = IncomingNotification(
+      packageName: pkg,
+      title: e.title,
+      body: e.content,
+      receivedAt: _now(),
+    );
+
+    if (_rules.isNotEmpty) {
+      unawaited(_handleWithRules(incoming, e.appIcon));
+      return;
+    }
+
+    // No rules configured yet: still capture into RAM history so the user can
+    // create their first rule from a real notification in 1 tap.
+    _recordHistory(NotificationHistoryEntry(
+      id: 'hist_${++_historySeq}',
+      packageName: pkg,
+      title: incoming.title,
+      body: incoming.body,
+      receivedAt: incoming.receivedAt,
+      iconBytes: e.appIcon ?? _icons[pkg],
+    ));
+
+    // Legacy package allow-list path (preserves backwards-compat & unit tests).
     if (!_packages.contains(pkg)) return;
     if (!isConnected()) return;
     unawaited(_buzzUnlessQuiet(pkg));
+  }
+
+  Future<void> _handleWithRules(
+    IncomingNotification incoming,
+    Uint8List? eventIcon,
+  ) async {
+    final offGeneration = _offGeneration;
+    bool quiet;
+    try {
+      quiet = await quietNow();
+    } catch (_) {
+      quiet = false;
+    }
+
+    var screenOn = false;
+    if (_rules.any((r) => r.enabled && r.onlyScreenOff)) {
+      try {
+        screenOn = await _isScreenOn();
+      } catch (_) {
+        screenOn = false;
+      }
+    }
+
+    if (offGeneration != _offGeneration) return;
+
+    final matched = evaluateNotificationRules(
+      rules: _rules,
+      notification: incoming,
+      isQuietHours: quiet,
+      isScreenOn: screenOn,
+      lastRuleFireMs: _lastRuleFireMs,
+    );
+
+    _recordHistory(NotificationHistoryEntry(
+      id: 'hist_${++_historySeq}',
+      packageName: incoming.packageName,
+      title: incoming.title,
+      body: incoming.body,
+      receivedAt: incoming.receivedAt,
+      matchedRuleId: matched?.id,
+      matchedActionSummary: matched?.actionSummary,
+      iconBytes: eventIcon ?? _icons[incoming.packageName],
+    ));
+
+    if (matched == null || !isConnected()) return;
+
+    final nowMs = _now().millisecondsSinceEpoch;
+    if (_lastAnyBuzzMs > 0 && nowMs - _lastAnyBuzzMs < _globalFloorMs) return;
+    _lastRuleFireMs[matched.id] = nowMs;
+    _lastAnyBuzzMs = nowMs;
+
+    unawaited(
+      playRuleAction(matched, triggerPackage: incoming.packageName)
+          .catchError((_) => false),
+    );
   }
 
   @visibleForTesting
@@ -325,31 +679,26 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     try {
       quiet = await quietNow();
     } catch (_) {
-      // A prefs read that fails must not turn the relay off outright.
       quiet = false;
     }
     if (quiet) return;
-    // The user may have switched the relay or this app off, or the strap
-    // dropped, while the read was pending.
     if (offGeneration != _offGeneration ||
         !_packages.contains(pkg) ||
         !isConnected()) {
       return;
     }
-    // The cooldown is read and stamped after the await, in one synchronous
-    // step, so two posts racing through the prefs read cannot both pass it.
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _now().millisecondsSinceEpoch;
     final lastForPkg = _lastBuzzMs[pkg] ?? 0;
     if (now - lastForPkg < _perAppCooldownMs) return;
     if (now - _lastAnyBuzzMs < _globalFloorMs) return;
     _lastBuzzMs[pkg] = now;
     _lastAnyBuzzMs = now;
-    // Fire-and-forget; never let a BLE hiccup throw into the system callback.
     unawaited(buzz().catchError((_) {}));
   }
 
   @override
   void dispose() {
+    stopActiveLoop();
     WidgetsBinding.instance.removeObserver(this);
     _healTimer?.cancel();
     _sub?.cancel();
@@ -358,16 +707,6 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
 }
 
 /// A readable name for [pkg], from the package name alone.
-///
-/// An app's own label lives behind `getApplicationLabel`, which needs the
-/// package-visibility permission this feature deliberately does not have — so
-/// the ICON beside it (taken off the notification itself) is the identifier a
-/// human actually reads, and this is the caption under it.
-///
-/// The last meaningful segment, capitalised: `com.whatsapp` → "Whatsapp",
-/// `org.telegram.messenger` → "Messenger", `com.foo.android` → "Foo". Segments
-/// that name a platform or a build rather than a product are stepped over,
-/// because "Android" under every second icon is not a name.
 String appLabel(String pkg) {
   const generic = {
     'android', 'app', 'apps', 'client', 'mobile', 'main', 'ui',

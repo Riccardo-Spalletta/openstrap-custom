@@ -7587,9 +7587,19 @@ class DerivationEngine {
         await LocalDb.setSessionHrr(w.$1, w.$2);
       }
       final activityStore = ActivityStore(await LocalDb.instance);
+      final mainSleepWindows = <({int startSec, int endSec})>[
+        if (day.sleepOffsetSec > day.sleepOnsetSec)
+          (startSec: day.sleepOnsetSec, endSec: day.sleepOffsetSec),
+        if (day.tonightSleepOffsetSec > day.tonightSleepOnsetSec)
+          (startSec: day.tonightSleepOnsetSec, endSec: day.tonightSleepOffsetSec),
+      ];
       final newSuggestions = [
         ...await activityStore.reconcile(ActivityKind.workout, blocks.suggestionsToPersist),
-        ...await activityStore.reconcile(ActivityKind.nap, blocks.napSuggestions),
+        ...await activityStore.reconcile(
+          ActivityKind.nap,
+          blocks.napSuggestions,
+          extraSleepWindows: mainSleepWindows,
+        ),
       ];
       // Opt-in (#625): a clear, settled nap is logged without asking. Never
       // on an import pass, which has no user at the other end of "just now".

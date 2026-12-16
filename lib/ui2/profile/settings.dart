@@ -43,7 +43,6 @@ import '../../telemetry/health_uploader.dart';
 import '../../theme/theme_controller.dart';
 import '../ui2.dart';
 import 'alarm.dart';
-import 'band_notifications.dart';
 import 'data.dart';
 import 'gallery.dart';
 import 'gestures.dart';
@@ -1168,8 +1167,8 @@ class MoreSettingsView extends StatelessWidget {
                 ]),
                 settingsGroup(c, l?.settingsGroupAdvanced ?? 'Advanced', [
                   SetRow(LucideIcons.vibrate, C.crimson,
-                      'Vibrazioni personalizzate',
-                      sub: 'Componi ritmi al polso e associali alle notifiche di MacroDroid',
+                      'Regole vibrazione e notifiche',
+                      sub: 'Scegli app, parole chiave e pattern nativi per far vibrare la band (stile BuzzKill)',
                       onTap: () => goto(c, const VibrationEditorScreen())),
                   SetRow(LucideIcons.workflow, C.indigo,
                       l?.settingsTaskerShortcutsRowTitle ??
@@ -1669,10 +1668,10 @@ class NotificationSettingsView extends StatelessWidget {
                       // in the app that could reach it.
                       SetRow(LucideIcons.bellRing, C.purple,
                           l?.settingsBuzzOnAppNotificationsRowTitle ??
-                              'Buzz on app notifications',
+                              'Regole vibrazione e notifiche',
                           sub: l?.settingsBuzzOnAppNotificationsRowSub ??
-                              'Pick which phone apps make the strap buzz',
-                          onTap: () => goto(c, const BandNotifications())),
+                              'Filtra app e contenuti per far vibrare la band',
+                          onTap: () => goto(c, const VibrationEditorScreen())),
                     ]),
                   settingsGroup(c, l?.settingsGroupQuietHours ?? 'Quiet hours', [
                     SetRow(LucideIcons.moon, C.indigo,
@@ -2384,7 +2383,7 @@ class _AutomationSettingsState extends State<AutomationSettings> {
                                   onTap: _copy),
                               const SizedBox(height: S.x3),
                               BigButton(
-                                  'Componi vibrazioni personalizzate',
+                                  'Regole vibrazione e notifiche',
                                   icon: LucideIcons.vibrate,
                                   color: C.crimson,
                                   soft: false,

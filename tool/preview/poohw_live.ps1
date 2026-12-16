@@ -119,6 +119,31 @@ function Stop-ExistingScrcpy {
     }
 }
 
+function Get-ScrcpyVirtualDisplayId {
+    param([string]$AdbExe, [string]$Serial)
+    $dump = (& $AdbExe -s $Serial shell dumpsys display 2>$null) -join "`n"
+    if ($dump -match 'DisplayViewport\{type=VIRTUAL,[^}]*displayId=(\d+),[^}]*scrcpy') {
+        return $Matches[1]
+    }
+    if ($dump -match 'DisplayInfo\{"scrcpy",\s*displayId\s+(\d+)') {
+        return $Matches[1]
+    }
+    return $null
+}
+
+function Get-DisplayTopActivity {
+    param([string]$AdbExe, [string]$Serial, [string]$DisplayId)
+    $dump = (& $AdbExe -s $Serial shell dumpsys activity activities 2>$null) -join "`n"
+    $pattern = "(?s)Display #$DisplayId\b.*?(?=\r?\nDisplay #|\z)"
+    if ($dump -match $pattern) {
+        $section = $Matches[0]
+        if ($section -match '(?:topResumedActivity|mResumedActivity)=ActivityRecord\{[^\}]+\s+([^\s\}]+)\s+t\d+\}') {
+            return $Matches[1]
+        }
+    }
+    return ""
+}
+
 function Start-AppVirtualDisplay {
     param([string]$ScrcpyExe, [string]$AdbExe)
     $serial = Ensure-ReadyDevice -AdbExe $AdbExe
@@ -134,22 +159,43 @@ function Start-AppVirtualDisplay {
     Stop-ExistingScrcpy
     Write-Host ""
     Write-Host "[OK] Avvio finestra dedicata Poohw ($pkg) su $serial..." -ForegroundColor Green
-    Write-Host "     (Puoi continuare a usare il telefono o spegnere lo schermo!)" -ForegroundColor DarkGray
-    Write-Host "     (Nota: se apri Poohw anche sul telefono o premi Home/Indietro, torna sulla home vuota)" -ForegroundColor DarkGray
+    Write-Host "     (Watchdog attivo: se il display virtuale torna sulla home vuota, Poohw viene riaperta in automatico)" -ForegroundColor DarkGray
 
+    $activityCmp = "$pkg/wtf.openstrap.openstrap_edge.MainActivity"
     $argsList = @(
         "-s", $serial,
         "--new-display=1080x2340/420",
         "--no-vd-destroy-content",
         "--start-app=+$pkg",
         "--no-audio",
-        "--window-title=Poohw Live"
+        "--window-title=`"Poohw Live`""
     )
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & $ScrcpyExe @argsList
+    $proc = Start-Process -FilePath $ScrcpyExe -ArgumentList $argsList -PassThru -WindowStyle Hidden
+
+    # Wait briefly for the virtual display to register, then keep Poohw pinned if One UI drops back to the empty launcher
+    Start-Sleep -Seconds 3
+    $vdId = $null
+    while (-not $proc.HasExited) {
+        if (-not $vdId) {
+            $vdId = Get-ScrcpyVirtualDisplayId -AdbExe $AdbExe -Serial $serial
+        }
+        if ($vdId) {
+            $top = Get-DisplayTopActivity -AdbExe $AdbExe -Serial $serial -DisplayId $vdId
+            $isEmptyOrHome = [string]::IsNullOrWhiteSpace($top) -or (
+                ($top -notmatch [regex]::Escape($pkg)) -and
+                ($top -match 'launcher|FallbackHome|SecondaryHome|HomeActivity|recents')
+            )
+            if ($isEmptyOrHome) {
+                & $AdbExe -s $serial shell am start --display $vdId -n $activityCmp *> $null
+            }
+        }
+        Start-Sleep -Seconds 2
+    }
+
     $sw.Stop()
-    if ($LASTEXITCODE -ne 0 -and $sw.Elapsed.TotalSeconds -lt 4) {
+    if ($proc.ExitCode -ne 0 -and $sw.Elapsed.TotalSeconds -lt 4) {
         Write-Host ""
         Write-Host "[!] Il display virtuale non e supportato da questo dispositivo/ROM. Passo al mirroring classico..." -ForegroundColor Yellow
         Start-FullMirror -ScrcpyExe $ScrcpyExe -AdbExe $AdbExe -Serial $serial

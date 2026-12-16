@@ -79,6 +79,15 @@ class BodyBatteryReading {
   /// True when viewing a historical day rather than today.
   final bool isPastDay;
 
+  /// True when today has not yet had a sleep cycle (e.g. past midnight while
+  /// still awake from yesterday) and the battery is continuing from yesterday's
+  /// waking day until sleep arrives.
+  final bool isCarryOver;
+
+  /// Calendar date label (`YYYY-MM-DD`) of the carried-over day when
+  /// [isCarryOver] is true.
+  final String? carryOverDay;
+
   const BodyBatteryReading({
     required this.score,
     required this.basis,
@@ -96,6 +105,8 @@ class BodyBatteryReading {
     this.strainTargetPersonalized = false,
     this.napMin = 0,
     this.isPastDay = false,
+    this.isCarryOver = false,
+    this.carryOverDay,
   });
 
   const BodyBatteryReading.absent({this.isPastDay = false})
@@ -113,7 +124,9 @@ class BodyBatteryReading {
         strainValue = null,
         strainTargetValue = kDefaultStrainTarget,
         strainTargetPersonalized = false,
-        napMin = 0;
+        napMin = 0,
+        isCarryOver = false,
+        carryOverDay = null;
 
   bool get isEmpty => score == null;
   bool get isEstimated => basis == BodyBatteryBasis.sleepEstimate;
@@ -146,8 +159,33 @@ const double kPastDayDefaultAwakeHours = 16.0;
 /// Basal daytime consumption rate in battery points per waking hour.
 const double kAwakeDrainPerHour = 1.2;
 
-/// Maximum waking hours counted toward basal drain.
+/// Maximum waking hours counted toward basal drain on a normal day.
 const double kMaxAwakeHours = 18.0;
+
+/// Extended waking-hour ceiling when still awake past midnight before sleep.
+const double kMaxCarryOverAwakeHours = 22.0;
+
+/// Immutable snapshot of yesterday's inputs used only when today has no sleep
+/// or readiness yet (e.g. still awake past midnight before going to bed).
+class BodyBatteryCarryOver {
+  final String dayId;
+  final double? readiness;
+  final double? sleepMin;
+  final double? sleepNeedMin;
+  final double? strain;
+  final int? wakeTs;
+  final int napMin;
+
+  const BodyBatteryCarryOver({
+    required this.dayId,
+    this.readiness,
+    this.sleepMin,
+    this.sleepNeedMin,
+    this.strain,
+    this.wakeTs,
+    this.napMin = 0,
+  });
+}
 
 /// Battery points recovered per minute of daytime nap, capped at
 /// [kMaxNapRecovery].
@@ -209,6 +247,66 @@ BodyBatteryReading computeBodyBattery({
   int? wakeTs,
   DateTime? now,
   bool isPastDay = false,
+  BodyBatteryCarryOver? carryOver,
+}) {
+  final hasTodayReadiness = readiness != null && readiness.isFinite;
+  final hasTodaySleep = sleepMin != null && sleepMin.isFinite && sleepMin > 0;
+
+  // Past-midnight continuation: if today has not yet had a sleep cycle and
+  // yesterday's immediately preceding waking day is available, keep draining
+  // from yesterday rather than resetting to an empty state at 00:00.
+  if (!isPastDay && !hasTodayReadiness && !hasTodaySleep && carryOver != null) {
+    final prevStrain =
+        (carryOver.strain != null && carryOver.strain!.isFinite)
+            ? carryOver.strain!.clamp(0.0, 21.0)
+            : 0.0;
+    final postMidnightStrain =
+        (strain != null && strain.isFinite && strain > 0)
+            ? strain.clamp(0.0, 21.0)
+            : 0.0;
+    final combinedStrain = (prevStrain + postMidnightStrain).clamp(0.0, 21.0);
+    return _computeCore(
+      readiness: carryOver.readiness,
+      sleepMin: carryOver.sleepMin,
+      sleepNeedMin: carryOver.sleepNeedMin ?? sleepNeedMin,
+      strain: combinedStrain > 0 ? combinedStrain : null,
+      strainTarget: strainTarget,
+      napMin: carryOver.napMin + (napMin > 0 ? napMin : 0),
+      wakeTs: carryOver.wakeTs,
+      now: now,
+      isPastDay: false,
+      isCarryOver: true,
+      carryOverDay: carryOver.dayId,
+    );
+  }
+
+  return _computeCore(
+    readiness: readiness,
+    sleepMin: sleepMin,
+    sleepNeedMin: sleepNeedMin,
+    strain: strain,
+    strainTarget: strainTarget,
+    napMin: napMin,
+    wakeTs: wakeTs,
+    now: now,
+    isPastDay: isPastDay,
+    isCarryOver: false,
+    carryOverDay: null,
+  );
+}
+
+BodyBatteryReading _computeCore({
+  required double? readiness,
+  required double? sleepMin,
+  required double? sleepNeedMin,
+  required double? strain,
+  required double? strainTarget,
+  required int napMin,
+  required int? wakeTs,
+  required DateTime? now,
+  required bool isPastDay,
+  required bool isCarryOver,
+  required String? carryOverDay,
 }) {
   final hasReadiness = readiness != null && readiness.isFinite;
   final hasSleep = sleepMin != null && sleepMin.isFinite && sleepMin > 0;
@@ -266,11 +364,18 @@ BodyBatteryReading computeBodyBattery({
     hoursAwake = kPastDayDefaultAwakeHours;
   } else {
     final clockNow = now ?? DateTime.now();
-    final wakeTime = wakeTs != null && wakeTs > 0
-        ? DateTime.fromMillisecondsSinceEpoch(wakeTs * 1000)
-        : DateTime(clockNow.year, clockNow.month, clockNow.day, 7, 0);
+    final DateTime wakeTime;
+    if (wakeTs != null && wakeTs > 0) {
+      wakeTime = DateTime.fromMillisecondsSinceEpoch(wakeTs * 1000);
+    } else if (isCarryOver) {
+      final yesterday = clockNow.subtract(const Duration(days: 1));
+      wakeTime = DateTime(yesterday.year, yesterday.month, yesterday.day, 7, 0);
+    } else {
+      wakeTime = DateTime(clockNow.year, clockNow.month, clockNow.day, 7, 0);
+    }
     final elapsedHours = clockNow.difference(wakeTime).inMinutes / 60.0;
-    hoursAwake = elapsedHours.clamp(0.0, kMaxAwakeHours);
+    final ceiling = isCarryOver ? kMaxCarryOverAwakeHours : kMaxAwakeHours;
+    hoursAwake = elapsedHours.clamp(0.0, ceiling);
   }
 
   final awakeDrain = hoursAwake * kAwakeDrainPerHour;
@@ -307,5 +412,183 @@ BodyBatteryReading computeBodyBattery({
     strainTargetPersonalized: personalizedTarget,
     napMin: safeNapMin,
     isPastDay: isPastDay,
+    isCarryOver: isCarryOver,
+    carryOverDay: carryOverDay,
   );
+}
+
+/// A single minute-resolution Body Battery point within a calendar day (`0..1439`).
+typedef MinuteBatteryPoint = ({int minuteOfDay, int value});
+
+/// Activity / sleep / nap period projected onto `[0, 1440]` minutes for curve synthesis.
+class BodyBatteryPeriod {
+  final int startMin;
+  final int endMin;
+  final bool isSleep;
+  final bool isNap;
+  final bool isWorkout;
+
+  const BodyBatteryPeriod({
+    required this.startMin,
+    required this.endMin,
+    this.isSleep = false,
+    this.isNap = false,
+    this.isWorkout = false,
+  });
+
+  bool contains(int minute) => minute >= startMin && minute <= endMin;
+}
+
+/// Builds a minute-by-minute Body Battery trajectory (`5..100`) across the day,
+/// coherent with [reading]'s morning charge, total drain, nap recovery, and
+/// final [BodyBatteryReading.score].
+///
+/// - Recharges smoothly during main sleep up to `reading.morningCharge`.
+/// - Drains proportionally faster during logged workouts and elevated-HR
+///   minutes (using [hrByMinute] vs [restingHr]).
+/// - Recovers gently during daytime naps.
+/// - Returns an empty list when [reading.isEmpty] is true (honest empty state).
+List<MinuteBatteryPoint> computeBodyBatteryCurve({
+  required BodyBatteryReading reading,
+  Map<int, int> hrByMinute = const {},
+  int? restingHr,
+  List<BodyBatteryPeriod> periods = const [],
+  int? maxMinute,
+}) {
+  if (reading.isEmpty) return const [];
+  final endMin = (maxMinute ?? 1439).clamp(0, 1439);
+  final morning = reading.morningCharge!.toDouble();
+  final finalScore = reading.score!;
+
+  // Identify main sleep span inside today's [0..endMin], if present.
+  int? mainSleepStart;
+  int? mainSleepEnd;
+  for (final p in periods) {
+    if (!p.isSleep || p.isNap) continue;
+    final s = p.startMin.clamp(0, endMin);
+    final e = p.endMin.clamp(0, endMin);
+    if (e <= s) continue;
+    if (mainSleepEnd == null || e > mainSleepEnd) {
+      mainSleepStart = s;
+      mainSleepEnd = e;
+    }
+  }
+
+  final naps = [for (final p in periods) if (p.isNap) p];
+  final workouts = [for (final p in periods) if (p.isWorkout) p];
+
+  bool inNap(int m) => naps.any((p) => p.contains(m));
+  bool inWorkout(int m) => workouts.any((p) => p.contains(m));
+
+  final rhr = (restingHr != null && restingHr >= 35 && restingHr <= 110)
+      ? restingHr.toDouble()
+      : 60.0;
+
+  final values = List<double>.filled(endMin + 1, morning);
+
+  if (reading.isCarryOver || mainSleepEnd == null) {
+    // No main sleep span inside today (e.g. still awake past midnight before
+    // bed, or wake occurred before 00:00). Drain across [0..endMin] so the
+    // curve lands directly on `finalScore`.
+    final startVal = reading.isCarryOver
+        ? (finalScore + (endMin / 60.0) * 2.2)
+            .clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble())
+        : morning;
+    final totalDrop = (startVal - finalScore).clamp(0.0, 95.0);
+    final weights = List<double>.filled(endMin + 1, 0.0);
+    var wSum = 0.0;
+    for (var m = 1; m <= endMin; m++) {
+      var w = 1.0;
+      if (inWorkout(m)) w += 2.6;
+      final bpm = hrByMinute[m];
+      if (bpm != null && bpm > rhr + 15) {
+        w += ((bpm - rhr - 15) / 25.0).clamp(0.0, 3.5);
+      }
+      weights[m] = w;
+      wSum += w;
+    }
+    var cur = startVal;
+    values[0] = cur;
+    for (var m = 1; m <= endMin; m++) {
+      if (wSum > 0) cur -= totalDrop * (weights[m] / wSum);
+      values[m] = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
+    }
+  } else {
+    final sStart = mainSleepStart!;
+    final sEnd = mainSleepEnd;
+
+    // 1. Pre-sleep reserve & overnight recharge up to `morningCharge` at `sEnd`.
+    final preSleepStart =
+        (morning - 44.0).clamp(15.0, (morning - 10.0).clamp(15.0, 65.0));
+    final preSleepEnd =
+        (preSleepStart - (sStart / 60.0) * 1.4).clamp(10.0, preSleepStart);
+    for (var m = 0; m < sStart; m++) {
+      final t = sStart > 0 ? m / sStart : 0.0;
+      values[m] = preSleepStart + (preSleepEnd - preSleepStart) * t;
+    }
+    final sleepLen = (sEnd - sStart).clamp(1, 1440);
+    for (var m = sStart; m <= sEnd; m++) {
+      final t = ((m - sStart) / sleepLen).clamp(0.0, 1.0);
+      // Smooth ease-out recharge (faster early deep-sleep recharge, tapers near wake).
+      final eased = 1.0 - (1.0 - t) * (1.0 - t);
+      values[m] = preSleepEnd + (morning - preSleepEnd) * eased;
+    }
+
+    // 2. Waking day after `sEnd`: distribute drain (weighted by workouts + HR)
+    // and nap recovery across [sEnd+1 .. endMin].
+    final awakeWeights = <int, double>{};
+    var awakeWeightSum = 0.0;
+    var napMinutesCount = 0;
+    for (var m = sEnd + 1; m <= endMin; m++) {
+      if (inNap(m)) {
+        napMinutesCount++;
+      } else {
+        var w = 1.0;
+        if (inWorkout(m)) w += 2.6;
+        final bpm = hrByMinute[m];
+        if (bpm != null && bpm > rhr + 15) {
+          w += ((bpm - rhr - 15) / 25.0).clamp(0.0, 3.5);
+        }
+        awakeWeights[m] = w;
+        awakeWeightSum += w;
+      }
+    }
+
+    final totalGrossDrain = reading.totalDrain;
+    final totalNapGain = napMinutesCount > 0 ? reading.napRecovery : 0.0;
+    var cur = morning;
+    for (var m = sEnd + 1; m <= endMin; m++) {
+      if (inNap(m) && napMinutesCount > 0) {
+        cur += totalNapGain / napMinutesCount;
+      } else if (awakeWeightSum > 0) {
+        cur -= totalGrossDrain * ((awakeWeights[m] ?? 1.0) / awakeWeightSum);
+      }
+      cur = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
+      values[m] = cur;
+    }
+  }
+
+  // Anchor the very last point cleanly to `finalScore` when within small rounding drift.
+  values[endMin] = finalScore.toDouble();
+
+  return [
+    for (var m = 0; m <= endMin; m++)
+      (
+        minuteOfDay: m,
+        value: values[m].round().clamp(kMinBodyBattery, kMaxBodyBattery),
+      ),
+  ];
+}
+
+/// Computes the signed battery point change across a `[startMin, endMin]` span.
+int? bodyBatterySpanDelta(
+  List<MinuteBatteryPoint> curve,
+  int startMin,
+  int endMin,
+) {
+  if (curve.isEmpty) return null;
+  final s = startMin.clamp(0, curve.last.minuteOfDay);
+  final e = endMin.clamp(0, curve.last.minuteOfDay);
+  if (e <= s) return null;
+  return curve[e].value - curve[s].value;
 }

@@ -12,8 +12,9 @@ import '../ui2.dart';
 /// opens a transparent breakdown bottom sheet.
 class BodyBatteryCard extends StatelessWidget {
   final BodyBatteryReading reading;
+  final VoidCallback? onTap;
 
-  const BodyBatteryCard({super.key, required this.reading});
+  const BodyBatteryCard({super.key, required this.reading, this.onTap});
 
   @override
   Widget build(BuildContext c) {
@@ -29,13 +30,14 @@ class BodyBatteryCard extends StatelessWidget {
     final morning = reading.morningCharge!;
     final netDrain = reading.netDrainRounded;
 
+    final startPrefix = reading.isCarryOver ? 'Ieri' : 'Mattina';
     final startPart = reading.isEstimated
-        ? 'Mattina ~$morning (stima sonno)'
-        : 'Mattina $morning (Recovery ${reading.readinessValue!.round()})';
+        ? '$startPrefix ~$morning (stima sonno)'
+        : '$startPrefix $morning (Recovery ${reading.readinessValue!.round()})';
     final drainPart = _drainSummary(reading, netDrain);
 
     return Surface(
-      onTap: () => _showBreakdownSheet(c, reading),
+      onTap: onTap ?? () => _showBreakdownSheet(c, reading),
       semanticLabel: 'Batteria $score su 100, $statusLabel. Tocca per il dettaglio.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -45,16 +47,19 @@ class BodyBatteryCard extends StatelessWidget {
               Icon(LucideIcons.zap, size: 15, color: p.on(accent)),
               const SizedBox(width: S.x2),
               Expanded(
-                child: Row(
+                child: Wrap(
+                  spacing: S.x2,
+                  runSpacing: S.x1,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       'BATTERIA',
                       style: F.over.copyWith(color: p.ink3),
                     ),
-                    if (reading.isEstimated) ...[
-                      const SizedBox(width: S.x2),
+                    if (reading.isCarryOver)
+                      const Pill('PRE-SONNO', C.indigo),
+                    if (reading.isEstimated)
                       const Pill('STIMA', C.orange),
-                    ],
                   ],
                 ),
               ),
@@ -98,7 +103,7 @@ class BodyBatteryCard extends StatelessWidget {
 
   Widget _emptyCard(BuildContext c, P p) {
     return Surface(
-      onTap: () => _showBreakdownSheet(c, reading),
+      onTap: onTap ?? () => _showBreakdownSheet(c, reading),
       semanticLabel: 'Batteria non disponibile per questa giornata.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -286,9 +291,11 @@ class _BodyBatterySheet extends StatelessWidget {
             Text(
               reading.isEmpty
                   ? 'Calcolo locale da Recovery, sonno e Strain giornaliero.'
-                  : reading.isPastDay
-                      ? 'Bilancio stimato a fine giornata (ricarica notturna vs consumo diurno).'
-                      : 'Come varia oggi la tua carica tra ricarica notturna e consumo finora.',
+                  : reading.isCarryOver
+                      ? 'Giornata in corso da ieri (non hai ancora dormito): si ricaricherà al risveglio.'
+                      : reading.isPastDay
+                          ? 'Bilancio stimato a fine giornata (ricarica notturna vs consumo diurno).'
+                          : 'Come varia oggi la tua carica tra ricarica notturna e consumo finora.',
               style: F.cap.copyWith(color: p.ink3),
             ),
             const SizedBox(height: S.x4),
@@ -306,6 +313,30 @@ class _BodyBatterySheet extends StatelessWidget {
                 ),
               ),
             ] else ...[
+              if (reading.isCarryOver) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(S.x3),
+                  decoration: BoxDecoration(
+                    color: p.wash(C.indigo),
+                    borderRadius: R.rMd,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(LucideIcons.moon, size: 16, color: p.on(C.indigo)),
+                      const SizedBox(width: S.x2),
+                      Expanded(
+                        child: Text(
+                          'Pre-sonno (da ieri): sei ancora sveglio dopo mezzanotte, quindi la carica continua dalla giornata precedente finché non sincronizzi la nuova notte.',
+                          style: F.cap.copyWith(color: p.ink),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: S.x3),
+              ],
               if (reading.isEstimated) ...[
                 Container(
                   width: double.infinity,

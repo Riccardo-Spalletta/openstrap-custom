@@ -33,6 +33,7 @@ import '../ble/pebble_link.dart';
 import '../ble/ultrahuman_link.dart';
 import '../compute/derivation_engine.dart';
 import '../compute/profile.dart';
+import '../models/band_alarm.dart';
 import '../data/db.dart';
 import '../ecg/ecg_guard_store.dart';
 import '../ecg/ecg_recovery.dart';
@@ -248,9 +249,13 @@ Future<void> prepareHeadlessLink(BleEngine engine, PairedDevice paired) async {
       AlarmScheduleEntry.fromRow(r),
   ]);
   final preSyncPrefs = await SharedPreferences.getInstance();
-  final armedWindow = armedSmartWakeWindow(
+  final preSyncAlarms = await loadBandAlarms(
+    preSyncPrefs,
+    legacySchedule: preSyncSchedule,
+  );
+  final armedWindow = armedBandAlarmSmartWakeWindow(
     epoch: persistedAlarmEpoch(preSyncPrefs, paired.remoteId),
-    schedule: preSyncSchedule,
+    alarms: preSyncAlarms,
   );
   final plan = await HighFreqWakeWindow.planNow(
     scheduledWindowEnd: armedWindow?.windowEnd,
@@ -294,11 +299,17 @@ Future<void> rearmHeadlessAlarm(BleEngine engine, PairedDevice paired) async {
         AlarmScheduleEntry.fromRow(r),
     ]);
     final prefs = await SharedPreferences.getInstance();
+    final loadedAlarms = await loadBandAlarms(prefs, legacySchedule: schedule);
+    final pruned = pruneSpentOneShotAlarms(loadedAlarms, DateTime.now());
+    final alarms = sortBandAlarms(pruned.alarms);
+    if (pruned.changed) {
+      await saveBandAlarms(prefs, alarms);
+    }
     final remoteId = paired.remoteId;
     await headlessArmAndConfirm(
-      () => armNextScheduledOccurrence(
+      () => armNextBandAlarmOccurrence(
         engine: engine,
-        schedule: schedule,
+        alarms: alarms,
         currentArmedEpoch: persistedAlarmEpoch(prefs, remoteId),
       ),
       LocalDb.alarmSetConfirmedSince,

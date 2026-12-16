@@ -1,15 +1,26 @@
-// VibrationEditorScreen — visual creator and manager for custom haptic vibrations.
-// Allows composing rhythms, testing live on the WHOOP strap, and copying
-// ready-to-paste MacroDroid / Tasker configurations.
+// VibrationEditorScreen — unified BuzzKill-style Notification → Strap Vibration
+// rules screen for Poohw.
+//
+// Features:
+//  • Priority-ordered rules ("Quando ricevo una notifica da [App] che [condizioni]
+//    allora [vibra...]"), evaluated strictly on-device.
+//  • 3 native WHOOP haptic patterns (Normale / Veloce / Sveglia), 1×..5× repeats
+//    or continuous Loop stoppable via band double-tap, dismissing the notification,
+//    tapping Ferma, or a 60s safety cap.
+//  • Local in-RAM Notification History (last 40 entries, never stored on disk)
+//    with 1-tap "Crea regola".
+//  • Quick-test strip for the 3 native patterns + collapsible MacroDroid card.
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
-import '../../models/vibration_pattern.dart';
+import '../../models/notification_rule.dart';
+import '../../notify/notification_relay.dart';
 import '../../state/app_state.dart';
 import '../ui2.dart';
+import 'vibration_rule_editor.dart';
 
 class VibrationEditorScreen extends StatefulWidget {
   const VibrationEditorScreen({super.key});
@@ -18,1294 +29,1148 @@ class VibrationEditorScreen extends StatefulWidget {
   State<VibrationEditorScreen> createState() => _VibrationEditorScreenState();
 }
 
-class _VibrationEditorScreenState extends State<VibrationEditorScreen> {
-  bool _creating = false;
-  final TextEditingController _nameCtrl = TextEditingController();
-  int _vibeDurationMs = 300;
-  int _pauseDurationMs = 200;
-  final List<VibrationStep> _draftSteps = [
-    const VibrationStep.vibrate(300),
-    const VibrationStep.pause(200),
-    const VibrationStep.vibrate(500),
-  ];
-  bool _playing = false;
-  String? _playingId;
-  int? _playingStepIndex;
-  String? _token;
+class _VibrationEditorScreenState extends State<VibrationEditorScreen>
+    with WidgetsBindingObserver {
+  int _tab = 0; // 0 = Regole, 1 = Cronologia
+  bool _macroExpanded = false;
+  String? _taskerToken;
+  bool _copiedToken = false;
+
+  NotificationRelay get _relay => context.read<AppState>().notificationRelay;
 
   @override
   void initState() {
     super.initState();
-    _loadToken();
+    WidgetsBinding.instance.addObserver(this);
+    _loadTaskerToken();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _relay.refreshPermission();
+      _relay.loadInstalledApps();
+    });
   }
 
   @override
   void dispose() {
-    _nameCtrl.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
-  Future<void> _loadToken() async {
-    const ch = MethodChannel('openstrap/tasker');
-    try {
-      final t = await ch.invokeMethod<String>('get_auth_token');
-      if (mounted) setState(() => _token = t);
-    } catch (_) {}
-  }
-
-  Future<void> _play(AppState app, List<VibrationStep> steps, {String? id}) async {
-    if (_playing) return;
-    setState(() {
-      _playing = true;
-      _playingId = id;
-      _playingStepIndex = null;
-    });
-    try {
-      await app.engine.playVibrationSequence(
-        steps,
-        onStepStarted: (idx) {
-          if (mounted) setState(() => _playingStepIndex = idx);
-        },
-      );
-    } finally {
-      if (mounted) {
-        setState(() {
-          _playing = false;
-          _playingId = null;
-          _playingStepIndex = null;
-        });
-      }
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _relay.refreshPermission();
     }
   }
 
-  void _showEditStepDialog(int index) {
-    if (index < 0 || index >= _draftSteps.length) return;
-    final step = _draftSteps[index];
-    int duration = step.effectiveDurationMs;
-    final isPause = step.isPause;
+  Future<void> _loadTaskerToken() async {
+    const ch = MethodChannel('openstrap/tasker');
+    try {
+      final token = await ch.invokeMethod<String>('get_auth_token');
+      if (mounted) setState(() => _taskerToken = token);
+    } catch (_) {}
+  }
+
+  Future<void> _copyToken() async {
+    final token = _taskerToken;
+    if (token == null || token.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: token));
+    if (!mounted) return;
+    setState(() => _copiedToken = true);
+  }
+
+  Future<void> _openNewRule({NotificationHistoryEntry? fromHistory}) async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => VibrationRuleEditorScreen(fromHistory: fromHistory),
+      ),
+    );
+    if (saved == true && mounted && _tab != 0) {
+      setState(() => _tab = 0);
+    }
+  }
+
+  Future<void> _openEditRule(NotificationRule rule) async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => VibrationRuleEditorScreen(initialRule: rule),
+      ),
+    );
+  }
+
+  Future<void> _confirmDelete(NotificationRule rule, NotificationRelay relay) async {
     final p = P.of(context);
-
-    showDialog(
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (c, setDialogState) {
-          return AlertDialog(
-            backgroundColor: p.card,
-            shape: RoundedRectangleBorder(borderRadius: R.rMd),
-            title: Row(
-              children: [
-                Icon(
-                  isPause ? LucideIcons.pause : LucideIcons.zap,
-                  size: 20,
-                  color: isPause ? p.ink2 : C.crimson,
-                ),
-                const SizedBox(width: S.x2),
-                Text(
-                  isPause ? 'Modifica Pausa' : 'Modifica Vibrazione',
-                  style: F.head.copyWith(color: p.ink),
-                ),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '$duration ms (${(duration / 1000).toStringAsFixed(2)}s)',
-                  style: F.head.copyWith(
-                    color: isPause ? p.ink : C.crimson,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: S.x3),
-                Slider(
-                  value: duration.toDouble().clamp(50, 5000),
-                  min: 50,
-                  max: 5000,
-                  divisions: 99,
-                  activeColor: isPause ? p.ink2 : C.crimson,
-                  inactiveColor: p.card2,
-                  onChanged: (val) {
-                    setDialogState(() => duration = (val / 50).round() * 50);
-                  },
-                ),
-                const SizedBox(height: S.x1),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    _stepperBtn(p, '-100', () {
-                      setDialogState(() => duration = (duration - 100).clamp(50, 5000));
-                    }),
-                    const SizedBox(width: S.x1),
-                    _stepperBtn(p, '-50', () {
-                      setDialogState(() => duration = (duration - 50).clamp(50, 5000));
-                    }),
-                    const SizedBox(width: S.x2),
-                    _stepperBtn(p, '+50', () {
-                      setDialogState(() => duration = (duration + 50).clamp(50, 5000));
-                    }),
-                    const SizedBox(width: S.x1),
-                    _stepperBtn(p, '+100', () {
-                      setDialogState(() => duration = (duration + 100).clamp(50, 5000));
-                    }),
-                  ],
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  setState(() => _draftSteps.removeAt(index));
-                },
-                child: Text('Elimina', style: F.cap.copyWith(color: p.ink3)),
-              ),
-              Pressable(
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  setState(() {
-                    _draftSteps[index] = isPause
-                        ? VibrationStep.pause(duration)
-                        : VibrationStep.vibrate(duration);
-                  });
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x2),
-                  decoration: BoxDecoration(
-                    color: isPause ? p.card2 : C.crimson,
-                    borderRadius: R.rPill,
-                    border: isPause ? Border.all(color: p.line) : null,
-                  ),
-                  child: Text(
-                    'Applica',
-                    style: F.cap.copyWith(
-                      color: isPause ? p.ink : Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildRhythmBar(P p, List<VibrationStep> steps, {String? playId}) {
-    if (steps.isEmpty) return const SizedBox.shrink();
-    return Container(
-      height: 16,
-      margin: const EdgeInsets.symmetric(vertical: S.x2),
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: p.card2,
-        borderRadius: R.rSm,
-        border: Border.all(color: p.line, width: 0.8),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(3),
-        child: Row(
-          children: steps.asMap().entries.map((e) {
-            final idx = e.key;
-            final s = e.value;
-            final flex = s.effectiveDurationMs.clamp(50, 5000);
-            final isCurrent = _playing && _playingId == playId && _playingStepIndex == idx;
-            final isPause = s.isPause;
-
-            return Expanded(
-              flex: flex,
-              child: Container(
-                margin: const EdgeInsets.symmetric(horizontal: 1),
-                decoration: BoxDecoration(
-                  color: isCurrent
-                      ? Colors.white
-                      : (isPause ? Colors.transparent : C.crimson),
-                  borderRadius: BorderRadius.circular(2),
-                  border: isPause
-                      ? Border.all(color: p.line.withValues(alpha: 0.5), width: 0.5)
-                      : null,
-                ),
-              ),
-            );
-          }).toList(),
-        ),
-      ),
-    );
-  }
-
-  Widget _stepperBtn(P p, String label, VoidCallback onTap) {
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: label,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: 4),
-        decoration: BoxDecoration(
-          color: p.card2,
-          borderRadius: R.rSm,
-          border: Border.all(color: p.line),
-        ),
-        child: Text(
-          label,
-          style: F.cap.copyWith(color: C.silverBright, fontWeight: FontWeight.w600, fontSize: 11),
-        ),
-      ),
-    );
-  }
-
-  Widget _presetPill(P p, String label, bool active, VoidCallback onTap, {Color? color}) {
-    final activeColor = color ?? C.crimson;
-    return Pressable(
-      onTap: onTap,
-      semanticLabel: label,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: 4),
-        decoration: BoxDecoration(
-          color: active ? activeColor : p.card2,
-          borderRadius: R.rPill,
-          border: Border.all(color: active ? activeColor : p.line),
-        ),
-        child: Text(
-          label,
-          style: F.over.copyWith(
-            color: active ? Colors.white : p.ink2,
-            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _copyForMacroDroid(String name, {String? directAction}) {
-    final tokenStr = _token ?? '<TUO_TOKEN>';
-    final text = directAction != null
-        ? '''Azione: $directAction
-Pacchetto: wtf.openstrap.openstrap_custom
-Extra Stringa 1: token=$tokenStr'''
-        : '''Azione: wtf.openstrap.openstrap_custom.BUZZ_STRAP
-Pacchetto: wtf.openstrap.openstrap_custom
-Extra Stringa 1: token=$tokenStr
-Extra Stringa 2: name=$name''';
-
-    Clipboard.setData(ClipboardData(text: text));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Configurazione singola ($name) copiata negli appunti!'),
-        duration: const Duration(seconds: 3),
-      ),
-    );
-  }
-
-  void _copyLoopForMacroDroid(String name, {String? directPresetAction}) {
-    final tokenStr = _token ?? '<TUO_TOKEN>';
-    final actionStart = directPresetAction != null
-        ? '$directPresetAction (con Extra Booleano: loop=true)'
-        : 'wtf.openstrap.openstrap_custom.BUZZ_START_LOOP';
-
-    final text = '''=== MACRO 1: ALL'ARRIVO DELLA NOTIFICA (AVVIO VIBRAZIONE CONTINUA) ===
-Trigger in MacroDroid: Notifica ricevuta (seleziona l'app desiderata, es. WhatsApp, Chiamate, ecc.)
-Azione: Invia Intent
-- Azione: $actionStart
-- Pacchetto: wtf.openstrap.openstrap_custom
-- Extra Stringa 1: token=$tokenStr
-${directPresetAction == null ? '- Extra Stringa 2: name=$name\n' : ''}- Extra Intero 1: interval_ms=1500 (intervallo in ms tra le ripetizioni)
-
-=== MACRO 2: ALLA RIMOZIONE DELLA NOTIFICA (STOP VIBRAZIONE) ===
-Trigger in MacroDroid: Notifica rimossa / cancellata (seleziona la stessa app)
-Azione: Invia Intent
-- Azione: wtf.openstrap.openstrap_custom.BUZZ_STOP
-- Pacchetto: wtf.openstrap.openstrap_custom
-- Extra Stringa 1: token=$tokenStr''';
-
-    Clipboard.setData(ClipboardData(text: text));
-    _showLoopGuideDialog(context, name, text);
-  }
-
-  void _showLoopGuideDialog(BuildContext ctx, String name, String fullText) {
-    final p = P.of(ctx);
-    showDialog(
-      context: ctx,
-      builder: (c) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         backgroundColor: p.card,
         shape: RoundedRectangleBorder(borderRadius: R.rMd),
-        title: Row(
-          children: [
-            const Icon(LucideIcons.repeat, size: 20, color: C.crimson),
-            const SizedBox(width: S.x2),
-            Text('Loop Notifica ($name)', style: F.head.copyWith(color: p.ink)),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Per far vibrare l\'orologio a ripetizione fino alla chiusura della notifica, crea 2 semplici macro in MacroDroid:',
-                style: F.body.copyWith(color: p.ink2),
-              ),
-              const SizedBox(height: S.x3),
-              Container(
-                padding: const EdgeInsets.all(S.x3),
-                decoration: BoxDecoration(
-                  color: p.card2,
-                  borderRadius: R.rSm,
-                  border: Border.all(color: p.line),
-                ),
-                child: Text(
-                  fullText,
-                  style: F.cap.copyWith(color: C.silverBright, fontSize: 11, fontFamily: 'monospace'),
-                ),
-              ),
-            ],
-          ),
+        title: Text('Elimina regola?', style: F.head.copyWith(color: p.ink)),
+        content: Text(
+          rule.describeSentence(relay.displayNameFor),
+          style: F.body.copyWith(color: p.ink2),
         ),
         actions: [
-          Pressable(
-            onTap: () {
-              Navigator.of(c).pop();
-              ScaffoldMessenger.of(ctx).showSnackBar(
-                const SnackBar(
-                  content: Text('Configurazione completa copiata negli appunti!'),
-                  duration: Duration(seconds: 3),
-                ),
-              );
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x2),
-              decoration: BoxDecoration(
-                color: C.crimson,
-                borderRadius: R.rPill,
-              ),
-              child: Text(
-                'Copia e Chiudi',
-                style: F.cap.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
-              ),
-            ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Annulla', style: F.body.copyWith(color: p.ink2)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('Elimina', style: F.body.copyWith(color: p.on(C.crimson))),
           ),
         ],
       ),
     );
-  }
-
-  void _saveDraft(AppState app) {
-    final name = _nameCtrl.text.trim();
-    if (name.isEmpty || _draftSteps.isEmpty) return;
-    final vibration = CustomVibration(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      name: name,
-      steps: List.from(_draftSteps),
-    );
-    app.saveCustomVibration(vibration);
-    setState(() {
-      _creating = false;
-      _nameCtrl.clear();
-      _draftSteps
-        ..clear()
-        ..addAll([
-          const VibrationStep.vibrate(300),
-          const VibrationStep.pause(200),
-          const VibrationStep.vibrate(500),
-        ]);
-    });
+    if (ok == true) {
+      await relay.deleteRule(rule.id);
+    }
   }
 
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
     final app = c.watch<AppState>();
-    final customList = app.customVibrations;
+    final relay = app.notificationRelay;
+    final connected = app.isConnected;
 
-    return Scaffold(
-      backgroundColor: p.bg,
-      appBar: AppBar(
-        title: const Text('Vibrazioni Personalizzate'),
-        backgroundColor: p.bg,
-        elevation: 0,
-      ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(S.x4, S.x2, S.x4, S.x16),
-        children: [
-          // ── Active Loop Banner ──
-          if (app.isBuzzLoopActive) ...[
-            Container(
-              margin: const EdgeInsets.only(bottom: S.x3),
-              padding: const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x3),
-              decoration: BoxDecoration(
-                color: p.wash(C.crimson),
-                borderRadius: R.rMd,
-                border: Border.all(color: C.crimson, width: 1.5),
-              ),
-              child: Row(
-                children: [
-                  const Icon(LucideIcons.repeat, size: 20, color: C.crimson),
-                  const SizedBox(width: S.x2),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Loop notifica attivo sul WHOOP!',
-                          style: F.cap.copyWith(color: C.crimson, fontWeight: FontWeight.w700),
-                        ),
-                        Text(
-                          'L\'orologio vibra a ripetizione per la notifica',
-                          style: F.over.copyWith(color: p.ink2),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Pressable(
-                    onTap: app.stopBuzzLoop,
-                    semanticLabel: 'Ferma Loop',
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x1),
-                      decoration: BoxDecoration(
-                        color: C.crimson,
-                        borderRadius: R.rPill,
-                      ),
-                      child: Text(
-                        'FERMA',
-                        style: F.cap.copyWith(color: Colors.white, fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+    return AnimatedBuilder(
+      animation: relay,
+      builder: (c, _) {
+        final rules = relay.rules;
+        final history = relay.history;
+        final looping = relay.isLooping;
 
-          // ── Creator Card ──
-          if (_creating) ...[
-            Surface(
-              pad: const EdgeInsets.all(S.x4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+        return Scaffold(
+          backgroundColor: p.bg,
+          body: SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: S.x4),
+                  child: const NavBar(
+                    'Regole Vibrazione',
+                    sub: 'NOTIFICHE E PATTERN SULLA BAND',
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(S.x4, S.x1, S.x4, S.x10),
                     children: [
-                      const Icon(LucideIcons.sparkles, size: 18, color: C.crimson),
-                      const SizedBox(width: S.x2),
-                      Text(
-                        'Componi vibrazione personalizzata',
-                        style: F.head.copyWith(color: p.ink, fontWeight: FontWeight.w600),
-                      ),
-                      const Spacer(),
-                      Pressable(
-                        onTap: () => setState(() => _creating = false),
-                        semanticLabel: 'Chiudi',
-                        child: Icon(LucideIcons.x, size: 18, color: p.ink2),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: S.x3),
-                  TextField(
-                    controller: _nameCtrl,
-                    style: F.body.copyWith(color: p.ink),
-                    decoration: InputDecoration(
-                      labelText: 'Nome vibrazione (es. whatsapp, banca, mamma)',
-                      labelStyle: F.cap.copyWith(color: p.ink2),
-                      filled: true,
-                      fillColor: p.card2,
-                      border: OutlineInputBorder(
-                        borderRadius: R.rSm,
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: S.x4),
-                  Row(
-                    children: [
-                      Text('Sequenza ritmica:', style: F.cap.copyWith(color: p.ink2)),
-                      const Spacer(),
-                      Text(
-                        '${_draftSteps.length} step · ${(_draftSteps.fold<int>(0, (sum, s) => sum + s.effectiveDurationMs) / 1000).toStringAsFixed(2)}s totali',
-                        style: F.over.copyWith(color: C.crimson, fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: S.x1),
-                  _buildRhythmBar(p, _draftSteps, playId: 'draft'),
-                  const SizedBox(height: S.x2),
-                  if (_draftSteps.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(S.x3),
-                      decoration: BoxDecoration(
-                        color: p.card2,
-                        borderRadius: R.rSm,
-                      ),
-                      child: Center(
-                        child: Text(
-                          'Aggiungi vibrazioni e pause con i selettori di durata qui sotto',
-                          style: F.cap.copyWith(color: p.ink3),
-                        ),
-                      ),
-                    )
-                  else
-                    Wrap(
-                      spacing: S.x2,
-                      runSpacing: S.x2,
-                      children: _draftSteps.asMap().entries.map((e) {
-                        final idx = e.key;
-                        final s = e.value;
-                        final isPause = s.isPause;
-                        final isCurrent = _playing && _playingId == 'draft' && _playingStepIndex == idx;
-                        return Pressable(
-                          onTap: () => _showEditStepDialog(idx),
-                          semanticLabel: 'Modifica ${s.label}',
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
-                            decoration: BoxDecoration(
-                              color: isCurrent
-                                  ? C.crimson
-                                  : (isPause ? p.card2 : p.wash(C.crimson)),
-                              borderRadius: R.rPill,
-                              border: Border.all(
-                                color: isCurrent ? C.silverBright : (isPause ? p.line : C.crimson),
-                                width: isCurrent ? 2 : 1,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  isPause ? LucideIcons.pause : LucideIcons.zap,
-                                  size: 13,
-                                  color: isCurrent
-                                      ? Colors.white
-                                      : (isPause ? p.ink2 : C.crimson),
-                                ),
-                                const SizedBox(width: S.x1),
-                                Text(
-                                  s.label,
-                                  style: F.cap.copyWith(
-                                    color: isCurrent
-                                        ? Colors.white
-                                        : (isPause ? p.ink2 : C.crimson),
-                                    fontWeight: FontWeight.w600,
+                      if (!relay.supported)
+                        const StatusCard(
+                          'Solo su Android',
+                          'Leggere le notifiche delle altre app per far vibrare la band è supportato solo su Android.',
+                          icon: LucideIcons.smartphone,
+                        )
+                      else ...[
+                        // ── Active Loop Stop Banner ──
+                        if (looping) ...[
+                          _ActiveLoopBanner(
+                            summary: relay.activeLoopSummary ?? 'Loop attivo',
+                            onStop: relay.stopActiveLoop,
+                          ),
+                          const SizedBox(height: S.x3),
+                        ],
+
+                        // ── Master Control Card ──
+                        Surface(
+                          pad: const EdgeInsets.all(S.x4),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      color: p.wash(
+                                        relay.enabled ? C.crimson : C.n500,
+                                      ),
+                                      borderRadius: R.rSm,
+                                    ),
+                                    child: Icon(
+                                      LucideIcons.bellRing,
+                                      size: 18,
+                                      color: relay.enabled
+                                          ? p.on(C.crimson)
+                                          : p.ink2,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(width: S.x1),
-                                Pressable(
-                                  onTap: () => setState(() => _draftSteps.removeAt(idx)),
-                                  semanticLabel: 'Elimina step',
-                                  child: Icon(
-                                    LucideIcons.x,
-                                    size: 14,
-                                    color: isCurrent ? Colors.white : (isPause ? p.ink3 : C.crimson),
+                                  const SizedBox(width: S.x3),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Regole notifiche sulla band',
+                                          style: F.body.copyWith(color: p.ink),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          relay.enabled
+                                              ? '${relay.enabledRuleCount} regole attive · ${connected ? 'Band connessa' : 'Band disconnessa'}'
+                                              : 'Disattivato — nessuna notifica farà vibrare la band',
+                                          style: F.cap.copyWith(color: p.ink2),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: relay.enabled,
+                                    onChanged: relay.setEnabled,
+                                    activeTrackColor: p.fill(C.crimson),
+                                  ),
+                                ],
+                              ),
+                              if (relay.enabled && !relay.permissionGranted) ...[
+                                const SizedBox(height: S.x3),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(S.x3),
+                                  decoration: BoxDecoration(
+                                    color: p.wash(C.orange),
+                                    borderRadius: R.rSm,
+                                    border: Border.all(
+                                      color: p.on(C.orange).withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Serve il permesso Accesso alle notifiche',
+                                        style: F.body.copyWith(color: p.ink),
+                                      ),
+                                      const SizedBox(height: S.x1),
+                                      Text(
+                                        'Serve per leggere mittente e testo e confrontarli con le tue regole. Tutto resta sul tuo telefono, niente viene salvato su disco o inviato fuori.',
+                                        style: F.cap.copyWith(color: p.ink2),
+                                      ),
+                                      const SizedBox(height: S.x3),
+                                      BigButton(
+                                        'Concedi accesso notifiche',
+                                        icon: LucideIcons.shieldCheck,
+                                        color: C.orange,
+                                        onTap: relay.requestPermission,
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  const SizedBox(height: S.x4),
-
-                  // ── SEZIONE 1: VIBRAZIONE PERSONALIZZATA ──
-                  Container(
-                    padding: const EdgeInsets.all(S.x3),
-                    decoration: BoxDecoration(
-                      color: p.card2,
-                      borderRadius: R.rSm,
-                      border: Border.all(color: p.wash(C.crimson)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(LucideIcons.zap, size: 16, color: C.crimson),
-                            const SizedBox(width: S.x2),
-                            Text('Durata Vibrazione', style: F.cap.copyWith(color: p.ink, fontWeight: FontWeight.w600)),
-                            const Spacer(),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: p.wash(C.crimson),
-                                borderRadius: R.rPill,
-                              ),
-                              child: Text(
-                                '$_vibeDurationMs ms (${(_vibeDurationMs / 1000).toStringAsFixed(2)}s)',
-                                style: F.cap.copyWith(color: C.crimson, fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: S.x2),
-                        Slider(
-                          value: _vibeDurationMs.toDouble().clamp(50, 3000),
-                          min: 50,
-                          max: 3000,
-                          divisions: 59,
-                          activeColor: C.crimson,
-                          inactiveColor: p.card,
-                          onChanged: (val) {
-                            setState(() => _vibeDurationMs = (val / 50).round() * 50);
-                          },
-                        ),
-                        Row(
-                          children: [
-                            _stepperBtn(p, '-100', () {
-                              setState(() => _vibeDurationMs = (_vibeDurationMs - 100).clamp(50, 3000));
-                            }),
-                            const SizedBox(width: S.x1),
-                            _stepperBtn(p, '-50', () {
-                              setState(() => _vibeDurationMs = (_vibeDurationMs - 50).clamp(50, 3000));
-                            }),
-                            const SizedBox(width: S.x1),
-                            _stepperBtn(p, '+50', () {
-                              setState(() => _vibeDurationMs = (_vibeDurationMs + 50).clamp(50, 3000));
-                            }),
-                            const SizedBox(width: S.x1),
-                            _stepperBtn(p, '+100', () {
-                              setState(() => _vibeDurationMs = (_vibeDurationMs + 100).clamp(50, 3000));
-                            }),
-                            const Spacer(),
-                            Wrap(
-                              spacing: 4,
-                              children: [150, 300, 500, 1000].map((ms) {
-                                return _presetPill(
-                                  p,
-                                  ms >= 1000 ? '${(ms / 1000).toStringAsFixed(0)}s' : '${ms}ms',
-                                  _vibeDurationMs == ms,
-                                  () => setState(() => _vibeDurationMs = ms),
-                                  color: C.crimson,
-                                );
-                              }).toList(),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: S.x3),
-                        Pressable(
-                          onTap: () {
-                            setState(() => _draftSteps.add(VibrationStep.vibrate(_vibeDurationMs)));
-                          },
-                          semanticLabel: 'Aggiungi Vibrazione',
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(vertical: S.x2),
-                            decoration: BoxDecoration(
-                              color: p.wash(C.crimson),
-                              borderRadius: R.rSm,
-                              border: Border.all(color: C.crimson, width: 1.2),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Icon(LucideIcons.plus, size: 15, color: C.crimson),
-                                const SizedBox(width: S.x1),
-                                Text(
-                                  'Aggiungi Vibrazione ($_vibeDurationMs ms)',
-                                  style: F.cap.copyWith(color: C.crimson, fontWeight: FontWeight.w700),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: S.x3),
-
-                  // ── SEZIONE 2: PAUSA PERSONALIZZATA ──
-                  Container(
-                    padding: const EdgeInsets.all(S.x3),
-                    decoration: BoxDecoration(
-                      color: p.card2,
-                      borderRadius: R.rSm,
-                      border: Border.all(color: p.line),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(LucideIcons.pause, size: 16, color: p.ink2),
-                            const SizedBox(width: S.x2),
-                            Text('Durata Pausa', style: F.cap.copyWith(color: p.ink, fontWeight: FontWeight.w600)),
-                            const Spacer(),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: p.card,
-                                borderRadius: R.rPill,
-                              ),
-                              child: Text(
-                                '$_pauseDurationMs ms (${(_pauseDurationMs / 1000).toStringAsFixed(2)}s)',
-                                style: F.cap.copyWith(color: p.ink, fontWeight: FontWeight.w700),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: S.x2),
-                        Slider(
-                          value: _pauseDurationMs.toDouble().clamp(50, 3000),
-                          min: 50,
-                          max: 3000,
-                          divisions: 59,
-                          activeColor: p.ink2,
-                          inactiveColor: p.card,
-                          onChanged: (val) {
-                            setState(() => _pauseDurationMs = (val / 50).round() * 50);
-                          },
-                        ),
-                        Row(
-                          children: [
-                            _stepperBtn(p, '-100', () {
-                              setState(() => _pauseDurationMs = (_pauseDurationMs - 100).clamp(50, 3000));
-                            }),
-                            const SizedBox(width: S.x1),
-                            _stepperBtn(p, '-50', () {
-                              setState(() => _pauseDurationMs = (_pauseDurationMs - 50).clamp(50, 3000));
-                            }),
-                            const SizedBox(width: S.x1),
-                            _stepperBtn(p, '+50', () {
-                              setState(() => _pauseDurationMs = (_pauseDurationMs + 50).clamp(50, 3000));
-                            }),
-                            const SizedBox(width: S.x1),
-                            _stepperBtn(p, '+100', () {
-                              setState(() => _pauseDurationMs = (_pauseDurationMs + 100).clamp(50, 3000));
-                            }),
-                            const Spacer(),
-                            Wrap(
-                              spacing: 4,
-                              children: [100, 200, 400, 800].map((ms) {
-                                return _presetPill(
-                                  p,
-                                  '${ms}ms',
-                                  _pauseDurationMs == ms,
-                                  () => setState(() => _pauseDurationMs = ms),
-                                  color: p.ink2,
-                                );
-                              }).toList(),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: S.x3),
-                        Pressable(
-                          onTap: () {
-                            setState(() => _draftSteps.add(VibrationStep.pause(_pauseDurationMs)));
-                          },
-                          semanticLabel: 'Aggiungi Pausa',
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(vertical: S.x2),
-                            decoration: BoxDecoration(
-                              color: p.card,
-                              borderRadius: R.rSm,
-                              border: Border.all(color: p.line, width: 1.2),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(LucideIcons.plus, size: 15, color: p.ink),
-                                const SizedBox(width: S.x1),
-                                Text(
-                                  'Aggiungi Pausa ($_pauseDurationMs ms)',
-                                  style: F.cap.copyWith(color: p.ink, fontWeight: FontWeight.w700),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: S.x4),
-
-                  // ── Pulsanti Azione ──
-                  Row(
-                    children: [
-                      if (_draftSteps.isNotEmpty)
-                        Pressable(
-                          onTap: () => setState(() => _draftSteps.clear()),
-                          semanticLabel: 'Svuota sequenza',
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
-                            decoration: BoxDecoration(
-                              color: p.card2,
-                              borderRadius: R.rPill,
-                            ),
-                            child: Text('Svuota', style: F.cap.copyWith(color: p.ink3)),
-                          ),
-                        ),
-                      const Spacer(),
-                      Pressable(
-                        onTap: () => _play(app, _draftSteps, id: 'draft'),
-                        semanticLabel: 'Prova al polso',
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
-                          decoration: BoxDecoration(
-                            color: p.card2,
-                            borderRadius: R.rPill,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(LucideIcons.play, size: 14, color: C.silverBright),
-                              const SizedBox(width: S.x1),
-                              Text('Prova ritmo', style: F.cap.copyWith(color: C.silverBright)),
                             ],
                           ),
                         ),
-                      ),
-                      const SizedBox(width: S.x2),
-                      Pressable(
-                        onTap: () {
-                          if (app.isBuzzLoopActive) {
-                            app.stopBuzzLoop();
-                          } else {
-                            app.startBuzzLoop(steps: _draftSteps);
-                          }
-                        },
-                        semanticLabel: 'Test Loop',
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
-                          decoration: BoxDecoration(
-                            color: app.isBuzzLoopActive ? C.crimson : p.card2,
-                            borderRadius: R.rPill,
-                            border: Border.all(color: C.crimson),
+                        const SizedBox(height: S.x3),
+
+                        // ── Segmented Switcher: Regole | Cronologia ──
+                        _SegmentedTabs(
+                          activeIndex: _tab,
+                          rulesCount: rules.length,
+                          historyCount: history.length,
+                          onSelect: (i) => setState(() => _tab = i),
+                        ),
+                        const SizedBox(height: S.x3),
+
+                        if (_tab == 0) ...[
+                          // ── REGOLE TAB ──
+                          BigButton(
+                            'Nuova regola',
+                            icon: LucideIcons.plus,
+                            color: C.crimson,
+                            onTap: () => _openNewRule(),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                app.isBuzzLoopActive ? LucideIcons.square : LucideIcons.repeat,
-                                size: 14,
-                                color: app.isBuzzLoopActive ? Colors.white : C.crimson,
+                          const SizedBox(height: S.x3),
+
+                          if (rules.length >= 2) ...[
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: S.x2),
+                              child: Text(
+                                'Valutate dall’alto verso il basso: vince la prima regola attiva che corrisponde.',
+                                style: F.cap.copyWith(color: p.ink2),
                               ),
-                              const SizedBox(width: S.x1),
-                              Text(
-                                app.isBuzzLoopActive ? 'Ferma Loop' : 'Test Loop',
-                                style: F.cap.copyWith(
-                                  color: app.isBuzzLoopActive ? Colors.white : C.crimson,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                            ),
+                          ],
+
+                          if (rules.isEmpty)
+                            _EmptyRulesCard(onCreate: () => _openNewRule())
+                          else
+                            for (var i = 0; i < rules.length; i++) ...[
+                              _RuleCard(
+                                index: i,
+                                total: rules.length,
+                                rule: rules[i],
+                                relay: relay,
+                                connected: connected,
+                                isThisLooping:
+                                    relay.activeLoopRuleId == rules[i].id,
+                                onToggle: (v) =>
+                                    relay.toggleRule(rules[i].id, v),
+                                onMoveUp: i > 0
+                                    ? () => relay.moveRule(i, i - 1)
+                                    : null,
+                                onMoveDown: i < rules.length - 1
+                                    ? () => relay.moveRule(i, i + 1)
+                                    : null,
+                                onTest: () => relay.testRule(rules[i]),
+                                onStop: relay.stopActiveLoop,
+                                onEdit: () => _openEditRule(rules[i]),
+                                onDelete: () =>
+                                    _confirmDelete(rules[i], relay),
                               ),
+                              const SizedBox(height: S.x3),
                             ],
+
+                          // ── Compact 3 Native Patterns Quick-Test Card ──
+                          _NativePatternsCard(
+                            connected: connected,
+                            onTest: relay.testNativePattern,
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: S.x2),
-                      Pressable(
-                        onTap: () => _saveDraft(app),
-                        semanticLabel: 'Salva vibrazione',
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: S.x4, vertical: S.x2),
-                          decoration: BoxDecoration(
-                            color: p.fill(C.crimson),
-                            borderRadius: R.rPill,
+                          const SizedBox(height: S.x3),
+
+                          // ── Collapsible MacroDroid / Tasker Reference ──
+                          _MacroDroidCard(
+                            expanded: _macroExpanded,
+                            token: _taskerToken,
+                            copied: _copiedToken,
+                            onToggle: () => setState(
+                              () => _macroExpanded = !_macroExpanded,
+                            ),
+                            onCopyToken: _copyToken,
                           ),
-                          child: Text(
-                            'Salva',
-                            style: F.cap.copyWith(color: p.inkOnFill, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: S.x4),
-          ] else ...[
-            Pressable(
-              onTap: () => setState(() => _creating = true),
-              semanticLabel: 'Crea nuova vibrazione',
-              child: Surface(
-                pad: const EdgeInsets.all(S.x4),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(S.x2),
-                      decoration: BoxDecoration(
-                        color: p.wash(C.crimson),
-                        borderRadius: R.rSm,
-                      ),
-                      child: const Icon(LucideIcons.plus, size: 18, color: C.crimson),
-                    ),
-                    const SizedBox(width: S.x3),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Crea nuova vibrazione',
-                            style: F.head.copyWith(color: p.ink, fontWeight: FontWeight.w600),
-                          ),
-                          Text(
-                            'Componi un ritmo unico con tocchi e pause personalizzate',
-                            style: F.cap.copyWith(color: p.ink2),
+                        ] else ...[
+                          // ── CRONOLOGIA TAB ──
+                          _HistorySection(
+                            history: history,
+                            relay: relay,
+                            onClear: relay.clearHistory,
+                            onCreateFrom: (entry) =>
+                                _openNewRule(fromHistory: entry),
                           ),
                         ],
-                      ),
-                    ),
-                  ],
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ── Active Loop Stop Banner ──────────────────────────────────────────────────
+
+class _ActiveLoopBanner extends StatelessWidget {
+  const _ActiveLoopBanner({required this.summary, required this.onStop});
+  final String summary;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Surface(
+      color: p.wash(C.crimson),
+      pad: const EdgeInsets.all(S.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(LucideIcons.vibrate, size: 18, color: p.on(C.crimson)),
+              const SizedBox(width: S.x2),
+              Expanded(
+                child: Text(
+                  'Vibrazione in loop attiva',
+                  style: F.body.copyWith(color: p.on(C.crimson)),
                 ),
               ),
-            ),
-            const SizedBox(height: S.x4),
-          ],
-
-          // ── Le tue vibrazioni salvate ──
-          if (customList.isNotEmpty) ...[
-            Text('Le tue vibrazioni create', style: F.head.copyWith(color: p.ink, fontWeight: FontWeight.w600)),
-            const SizedBox(height: S.x2),
-            ...customList.map((v) => Padding(
-                  padding: const EdgeInsets.only(bottom: S.x3),
-                  child: Surface(
-                    pad: const EdgeInsets.all(S.x4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              v.name,
-                              style: F.head.copyWith(color: p.ink, fontWeight: FontWeight.w600),
-                            ),
-                            const SizedBox(width: S.x2),
-                            Text(
-                              '${(v.totalDurationMs / 1000).toStringAsFixed(2)}s',
-                              style: F.over.copyWith(color: p.ink3),
-                            ),
-                            const Spacer(),
-                            Pressable(
-                              onTap: () => _play(app, v.steps, id: v.id),
-                              semanticLabel: 'Ascolta',
-                              child: Container(
-                                padding: const EdgeInsets.all(S.x2),
-                                decoration: BoxDecoration(
-                                  color: (_playing && _playingId == v.id)
-                                      ? C.crimson
-                                      : p.wash(C.crimson),
-                                  borderRadius: R.rPill,
-                                ),
-                                child: Icon(
-                                  LucideIcons.play,
-                                  size: 16,
-                                  color: (_playing && _playingId == v.id) ? Colors.white : C.crimson,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: S.x2),
-                            Pressable(
-                              onTap: () {
-                                if (app.isBuzzLoopActive) {
-                                  app.stopBuzzLoop();
-                                } else {
-                                  app.startBuzzLoop(steps: v.steps);
-                                }
-                              },
-                              semanticLabel: 'Loop',
-                              child: Container(
-                                padding: const EdgeInsets.all(S.x2),
-                                decoration: BoxDecoration(
-                                  color: app.isBuzzLoopActive ? C.crimson : p.card2,
-                                  borderRadius: R.rPill,
-                                  border: Border.all(color: C.crimson),
-                                ),
-                                child: Icon(
-                                  app.isBuzzLoopActive ? LucideIcons.square : LucideIcons.repeat,
-                                  size: 16,
-                                  color: app.isBuzzLoopActive ? Colors.white : C.crimson,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: S.x2),
-                            Pressable(
-                              onTap: () => app.deleteCustomVibration(v.id),
-                              semanticLabel: 'Elimina',
-                              child: Container(
-                                padding: const EdgeInsets.all(S.x2),
-                                decoration: BoxDecoration(
-                                  color: p.card2,
-                                  borderRadius: R.rPill,
-                                ),
-                                child: Icon(LucideIcons.trash2, size: 16, color: p.ink3),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: S.x1),
-                        _buildRhythmBar(p, v.steps, playId: v.id),
-                        const SizedBox(height: S.x2),
-                        Wrap(
-                          spacing: S.x1,
-                          runSpacing: S.x1,
-                          children: v.steps
-                              .asMap()
-                              .entries
-                              .map((entry) {
-                                final sIdx = entry.key;
-                                final s = entry.value;
-                                final isCurr = _playing && _playingId == v.id && _playingStepIndex == sIdx;
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x1),
-                                  decoration: BoxDecoration(
-                                    color: isCurr ? C.crimson : p.card2,
-                                    borderRadius: R.rPill,
-                                    border: isCurr ? Border.all(color: C.silverBright) : null,
-                                  ),
-                                  child: Text(
-                                    s.label,
-                                    style: F.over.copyWith(color: isCurr ? Colors.white : p.ink2),
-                                  ),
-                                );
-                              })
-                              .toList(),
-                        ),
-                        const SizedBox(height: S.x3),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Pressable(
-                                onTap: () => _copyForMacroDroid(v.name),
-                                semanticLabel: 'Copia Singola',
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x2),
-                                  decoration: BoxDecoration(
-                                    color: p.card2,
-                                    borderRadius: R.rSm,
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      const Icon(LucideIcons.copy, size: 13, color: C.silverBright),
-                                      const SizedBox(width: S.x1),
-                                      Text(
-                                        'Copia Singola',
-                                        style: F.cap.copyWith(color: C.silverBright, fontWeight: FontWeight.w600, fontSize: 11),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: S.x2),
-                            Expanded(
-                              child: Pressable(
-                                onTap: () => _copyLoopForMacroDroid(v.name),
-                                semanticLabel: 'Copia Loop Notifica',
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x2),
-                                  decoration: BoxDecoration(
-                                    color: p.wash(C.crimson),
-                                    borderRadius: R.rSm,
-                                    border: Border.all(color: C.crimson, width: 0.8),
-                                  ),
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      const Icon(LucideIcons.repeat, size: 13, color: C.crimson),
-                                      const SizedBox(width: S.x1),
-                                      Text(
-                                        'Loop Notifica',
-                                        style: F.cap.copyWith(color: C.crimson, fontWeight: FontWeight.w600, fontSize: 11),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                )),
-            const SizedBox(height: S.x4),
-          ],
-
-          // ── Preset Pronti all'Uso ──
-          Text('Preset pronti per MacroDroid', style: F.head.copyWith(color: p.ink, fontWeight: FontWeight.w600)),
-          const SizedBox(height: S.x2),
-          _presetCard(
-            p,
-            app,
-            title: 'Singola (1 tocco secco)',
-            desc: 'Perfetta per notifiche ordinarie o silenziose.',
-            action: 'wtf.openstrap.openstrap_custom.BUZZ_SINGLE',
-            presetName: 'single',
-            steps: CustomVibration.presetSingle,
+            ],
           ),
-          _presetCard(
-            p,
-            app,
-            title: 'Doppia (2 tocchi rapidi)',
-            desc: 'Ideale per messaggi WhatsApp, Telegram, SMS.',
-            action: 'wtf.openstrap.openstrap_custom.BUZZ_DOUBLE',
-            presetName: 'double',
-            steps: CustomVibration.presetDouble,
+          const SizedBox(height: S.x1),
+          Text(summary, style: F.cap.copyWith(color: p.ink)),
+          const SizedBox(height: S.x1),
+          Text(
+            'Doppio tap sulla band o rimuovi la notifica per fermare.',
+            style: F.cap.copyWith(color: p.ink2),
           ),
-          _presetCard(
-            p,
-            app,
-            title: 'Tripla (3 tocchi con ritmo)',
-            desc: 'Ideale per email, promemoria importanti o alert.',
-            action: 'wtf.openstrap.openstrap_custom.BUZZ_TRIPLE',
-            presetName: 'triple',
-            steps: CustomVibration.presetTriple,
-          ),
-          _presetCard(
-            p,
-            app,
-            title: 'Allarme continuo',
-            desc: 'Vibrazione sostenuta per chiamate in arrivo.',
-            action: 'wtf.openstrap.openstrap_custom.BUZZ_ALARM',
-            presetName: 'alarm',
-            steps: CustomVibration.presetAlarm,
-          ),
-          _presetCard(
-            p,
-            app,
-            title: 'SOS / Emergenza',
-            desc: 'Sequenza ritmica distintiva per allarmi critici o contatti VIP.',
-            action: 'wtf.openstrap.openstrap_custom.BUZZ_SOS',
-            presetName: 'sos',
-            steps: CustomVibration.presetSos,
+          const SizedBox(height: S.x3),
+          BigButton(
+            'Ferma vibrazione',
+            icon: LucideIcons.square,
+            color: C.crimson,
+            onTap: onStop,
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _presetCard(
-    P p,
-    AppState app, {
-    required String title,
-    required String desc,
-    required String action,
-    required String presetName,
-    required List<VibrationStep> steps,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: S.x3),
+// ── 2-Tab Segmented Switcher ─────────────────────────────────────────────────
+
+class _SegmentedTabs extends StatelessWidget {
+  const _SegmentedTabs({
+    required this.activeIndex,
+    required this.rulesCount,
+    required this.historyCount,
+    required this.onSelect,
+  });
+
+  final int activeIndex;
+  final int rulesCount;
+  final int historyCount;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Container(
+      padding: const EdgeInsets.all(S.x1),
+      decoration: BoxDecoration(
+        color: p.card2,
+        borderRadius: R.rMd,
+        border: Border.all(color: p.line),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _TabPill(
+              label: 'Regole ($rulesCount)',
+              icon: LucideIcons.slidersHorizontal,
+              active: activeIndex == 0,
+              onTap: () => onSelect(0),
+            ),
+          ),
+          const SizedBox(width: S.x1),
+          Expanded(
+            child: _TabPill(
+              label: 'Cronologia ($historyCount)',
+              icon: LucideIcons.history,
+              active: activeIndex == 1,
+              onTap: () => onSelect(1),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TabPill extends StatelessWidget {
+  const _TabPill({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Pressable(
+      onTap: onTap,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
+        decoration: BoxDecoration(
+          color: active ? p.card : C.n900.withValues(alpha: 0),
+          borderRadius: R.rSm,
+          border: active ? Border.all(color: p.line) : null,
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 15,
+              color: active ? p.on(C.crimson) : p.ink2,
+            ),
+            const SizedBox(width: S.x2),
+            Flexible(
+              child: Text(
+                label,
+                style: F.body.copyWith(
+                  color: active ? p.ink : p.ink2,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Rule Card ────────────────────────────────────────────────────────────────
+
+class _RuleCard extends StatelessWidget {
+  const _RuleCard({
+    required this.index,
+    required this.total,
+    required this.rule,
+    required this.relay,
+    required this.connected,
+    required this.isThisLooping,
+    required this.onToggle,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onTest,
+    required this.onStop,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final int index;
+  final int total;
+  final NotificationRule rule;
+  final NotificationRelay relay;
+  final bool connected;
+  final bool isThisLooping;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
+  final VoidCallback onTest;
+  final VoidCallback onStop;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  String _appSummary() => switch (rule.appMode) {
+        AppMatchMode.any => 'Qualsiasi app',
+        AppMatchMode.include => rule.packages.isEmpty
+            ? 'Nessuna app'
+            : rule.packages.length == 1
+                ? relay.displayNameFor(rule.packages.first)
+                : '${relay.displayNameFor(rule.packages.first)} +${rule.packages.length - 1}',
+        AppMatchMode.exclude => rule.packages.isEmpty
+            ? 'Qualsiasi app'
+            : 'Tutte tranne ${rule.packages.length}',
+      };
+
+  String _condSummary() {
+    final active = [
+      for (final cond in rule.conditions)
+        if (cond.operator != TextMatchOperator.any &&
+            cond.query.trim().isNotEmpty)
+          cond,
+    ];
+    if (active.isEmpty) return 'Qualsiasi contenuto';
+    return active
+        .map((c) => '${c.operator.label} “${c.query.trim()}”')
+        .join(' ${rule.combinator.label} ');
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final dimmed = !rule.enabled;
+
+    return Opacity(
+      opacity: dimmed ? 0.58 : 1.0,
       child: Surface(
         pad: const EdgeInsets.all(S.x4),
+        onTap: onEdit,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Header row: priority badge, up/down reorder, enable switch
             Row(
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, style: F.head.copyWith(color: p.ink, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: S.x1),
-                      Text(desc, style: F.cap.copyWith(color: p.ink2)),
-                    ],
-                  ),
-                ),
-                Pressable(
-                  onTap: () => _play(app, steps, id: presetName),
-                  semanticLabel: 'Ascolta $title',
-                  child: Container(
-                    padding: const EdgeInsets.all(S.x2),
-                    decoration: BoxDecoration(
-                      color: (_playing && _playingId == presetName)
-                          ? C.crimson
-                          : p.wash(C.crimson),
-                      borderRadius: R.rPill,
-                    ),
-                    child: Icon(
-                      LucideIcons.play,
-                      size: 16,
-                      color: (_playing && _playingId == presetName) ? Colors.white : C.crimson,
-                    ),
-                  ),
-                ),
+                Pill('#${index + 1}', C.indigo),
                 const SizedBox(width: S.x2),
-                Pressable(
-                  onTap: () {
-                    if (app.isBuzzLoopActive) {
-                      app.stopBuzzLoop();
-                    } else {
-                      app.startBuzzLoop(steps: steps);
-                    }
-                  },
-                  semanticLabel: 'Loop $title',
-                  child: Container(
-                    padding: const EdgeInsets.all(S.x2),
-                    decoration: BoxDecoration(
-                      color: app.isBuzzLoopActive ? C.crimson : p.card2,
-                      borderRadius: R.rPill,
-                      border: Border.all(color: C.crimson),
-                    ),
-                    child: Icon(
-                      app.isBuzzLoopActive ? LucideIcons.square : LucideIcons.repeat,
-                      size: 16,
-                      color: app.isBuzzLoopActive ? Colors.white : C.crimson,
-                    ),
+                if (total > 1) ...[
+                  _MiniIconBtn(
+                    icon: LucideIcons.chevronUp,
+                    label: 'Alza priorità',
+                    onTap: onMoveUp,
                   ),
+                  _MiniIconBtn(
+                    icon: LucideIcons.chevronDown,
+                    label: 'Abbassa priorità',
+                    onTap: onMoveDown,
+                  ),
+                ],
+                const Spacer(),
+                Switch(
+                  value: rule.enabled,
+                  onChanged: onToggle,
+                  activeTrackColor: p.fill(C.crimson),
                 ),
               ],
             ),
-            const SizedBox(height: S.x1),
-            _buildRhythmBar(p, steps, playId: presetName),
+            const SizedBox(height: S.x2),
+
+            // BuzzKill visual pills summary
+            Wrap(
+              spacing: S.x2,
+              runSpacing: S.x2,
+              children: [
+                Pill(_appSummary(), C.blue, icon: LucideIcons.smartphone),
+                Pill(_condSummary(), C.purple, icon: LucideIcons.search, wrap: true),
+                Pill(
+                  rule.actionSummary,
+                  C.crimson,
+                  icon: rule.loop ? LucideIcons.repeat : LucideIcons.vibrate,
+                ),
+              ],
+            ),
+
+            // Optional BuzzKill extra badges
+            if (rule.cooldownSec > 0 ||
+                rule.schedule.enabled ||
+                rule.onlyScreenOff ||
+                rule.ignoreQuietHours) ...[
+              const SizedBox(height: S.x2),
+              Wrap(
+                spacing: S.x2,
+                runSpacing: S.x1,
+                children: [
+                  if (rule.cooldownSec > 0)
+                    Text(
+                      '⏱ Cooldown ${rule.cooldownSec >= 60 ? '${rule.cooldownSec ~/ 60}m' : '${rule.cooldownSec}s'}',
+                      style: F.cap.copyWith(color: p.ink2),
+                    ),
+                  if (rule.schedule.enabled)
+                    Text(
+                      '🕒 ${rule.schedule.summary}',
+                      style: F.cap.copyWith(color: p.ink2),
+                    ),
+                  if (rule.onlyScreenOff)
+                    Text(
+                      '📱 Solo schermo spento',
+                      style: F.cap.copyWith(color: p.ink2),
+                    ),
+                  if (rule.ignoreQuietHours)
+                    Text(
+                      '🌙 Ignora silenzioso',
+                      style: F.cap.copyWith(color: p.on(C.orange)),
+                    ),
+                ],
+              ),
+            ],
+
             const SizedBox(height: S.x3),
+            Divider(height: 1, color: p.line),
+            const SizedBox(height: S.x2),
+
+            // Action strip: Prova / Ferma, Modifica, Elimina
             Row(
               children: [
-                Expanded(
-                  child: Pressable(
-                    onTap: () => _copyForMacroDroid(title, directAction: action),
-                    semanticLabel: 'Copia Singola',
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x2),
-                      decoration: BoxDecoration(
-                        color: p.card2,
-                        borderRadius: R.rSm,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(LucideIcons.copy, size: 13, color: C.silverBright),
-                          const SizedBox(width: S.x1),
-                          Text(
-                            'Copia Singola',
-                            style: F.cap.copyWith(color: C.silverBright, fontWeight: FontWeight.w600, fontSize: 11),
+                Pressable(
+                  onTap: isThisLooping ? onStop : (connected ? onTest : null),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: S.x3,
+                      vertical: S.x1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isThisLooping
+                          ? p.fill(C.crimson)
+                          : (connected ? p.wash(C.crimson) : p.card2),
+                      borderRadius: R.rPill,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isThisLooping ? LucideIcons.square : LucideIcons.play,
+                          size: 13,
+                          color: isThisLooping
+                              ? p.inkOnFill
+                              : (connected ? p.on(C.crimson) : p.ink2),
+                        ),
+                        const SizedBox(width: S.x1),
+                        Text(
+                          isThisLooping ? 'Ferma' : 'Prova',
+                          style: F.cap.copyWith(
+                            color: isThisLooping
+                                ? p.inkOnFill
+                                : (connected ? p.on(C.crimson) : p.ink2),
+                            fontWeight: FontWeight.w600,
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
                 const SizedBox(width: S.x2),
-                Expanded(
-                  child: Pressable(
-                    onTap: () => _copyLoopForMacroDroid(presetName, directPresetAction: action),
-                    semanticLabel: 'Loop Notifica',
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x2),
-                      decoration: BoxDecoration(
-                        color: p.wash(C.crimson),
-                        borderRadius: R.rSm,
-                        border: Border.all(color: C.crimson, width: 0.8),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const Icon(LucideIcons.repeat, size: 13, color: C.crimson),
-                          const SizedBox(width: S.x1),
-                          Text(
-                            'Loop Notifica',
-                            style: F.cap.copyWith(color: C.crimson, fontWeight: FontWeight.w600, fontSize: 11),
-                          ),
-                        ],
-                      ),
+                Pressable(
+                  onTap: onEdit,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: S.x2,
+                      vertical: S.x1,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(LucideIcons.pencil, size: 14, color: p.ink2),
+                        const SizedBox(width: S.x1),
+                        Text('Modifica', style: F.cap.copyWith(color: p.ink2)),
+                      ],
                     ),
                   ),
+                ),
+                const Spacer(),
+                _MiniIconBtn(
+                  icon: LucideIcons.trash2,
+                  label: 'Elimina regola',
+                  color: C.crimson,
+                  onTap: onDelete,
                 ),
               ],
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _MiniIconBtn extends StatelessWidget {
+  const _MiniIconBtn({
+    required this.icon,
+    required this.label,
+    this.color,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color? color;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final enabled = onTap != null;
+    final fg = !enabled
+        ? p.ink2.withValues(alpha: 0.35)
+        : (color != null ? p.on(color!) : p.ink2);
+    return Pressable(
+      onTap: onTap,
+      semanticLabel: label,
+      child: Icon(icon, size: 18, color: fg),
+    );
+  }
+}
+
+// ── Empty Rules Card ─────────────────────────────────────────────────────────
+
+class _EmptyRulesCard extends StatelessWidget {
+  const _EmptyRulesCard({required this.onCreate});
+  final VoidCallback onCreate;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Surface(
+      pad: const EdgeInsets.all(S.x5),
+      child: Column(
+        children: [
+          Icon(LucideIcons.sparkles, size: 28, color: p.on(C.crimson)),
+          const SizedBox(height: S.x2),
+          Text(
+            'Nessuna regola configurata',
+            style: F.head.copyWith(color: p.ink),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: S.x2),
+          Text(
+            'Crea regole stile BuzzKill: es. fai vibrare la band in modo Veloce quando arriva un messaggio da WhatsApp che contiene “urgente”, oppure in Loop per le chiamate o gli allarmi.',
+            style: F.cap.copyWith(color: p.ink2),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: S.x3),
+          Pressable(
+            onTap: onCreate,
+            child: Pill('Crea la prima regola', C.crimson, icon: LucideIcons.plus),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── 3 Native Patterns Quick-Test Card ────────────────────────────────────────
+
+class _NativePatternsCard extends StatelessWidget {
+  const _NativePatternsCard({required this.connected, required this.onTest});
+  final bool connected;
+  final Future<bool> Function(NativeVibrationType) onTest;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Surface(
+      pad: const EdgeInsets.all(S.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('TEST RAPIDO PATTERN NATIVI', style: F.over.copyWith(color: p.ink2)),
+          const SizedBox(height: S.x1),
+          Text(
+            connected
+                ? 'Tocca un pattern per sentirlo subito al polso.'
+                : 'Collega la band per testare i 3 pattern nativi.',
+            style: F.cap.copyWith(color: p.ink2),
+          ),
+          const SizedBox(height: S.x3),
+          Row(
+            children: [
+              for (var i = 0; i < NativeVibrationType.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: S.x2),
+                Expanded(
+                  child: _PatternChip(
+                    type: NativeVibrationType.values[i],
+                    enabled: connected,
+                    onTap: () => onTest(NativeVibrationType.values[i]),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PatternChip extends StatelessWidget {
+  const _PatternChip({
+    required this.type,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final NativeVibrationType type;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final icon = switch (type) {
+      NativeVibrationType.normal => LucideIcons.vibrate,
+      NativeVibrationType.fast => LucideIcons.zap,
+      NativeVibrationType.alarm => LucideIcons.bellRing,
+    };
+    return Pressable(
+      onTap: enabled ? onTap : null,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x3),
+        decoration: BoxDecoration(
+          color: enabled ? p.card2 : p.card2.withValues(alpha: 0.5),
+          borderRadius: R.rSm,
+          border: Border.all(color: p.line),
+        ),
+        child: Column(
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: enabled ? p.on(C.crimson) : p.ink2,
+            ),
+            const SizedBox(height: S.x1),
+            Text(
+              type.label,
+              style: F.body.copyWith(color: enabled ? p.ink : p.ink2),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            Text(
+              type.subtitle,
+              style: F.cap.copyWith(color: p.ink2),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Collapsible MacroDroid / Tasker Card ─────────────────────────────────────
+
+class _MacroDroidCard extends StatelessWidget {
+  const _MacroDroidCard({
+    required this.expanded,
+    required this.token,
+    required this.copied,
+    required this.onToggle,
+    required this.onCopyToken,
+  });
+
+  final bool expanded;
+  final String? token;
+  final bool copied;
+  final VoidCallback onToggle;
+  final VoidCallback onCopyToken;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Surface(
+      pad: const EdgeInsets.all(S.x4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Pressable(
+            onTap: onToggle,
+            child: Row(
+              children: [
+                Icon(LucideIcons.workflow, size: 18, color: p.on(C.indigo)),
+                const SizedBox(width: S.x2),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'MacroDroid / Tasker (avanzato)',
+                        style: F.body.copyWith(color: p.ink),
+                      ),
+                      Text(
+                        'Trigger esterno via Broadcast Intent',
+                        style: F.cap.copyWith(color: p.ink2),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  expanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+                  size: 18,
+                  color: p.ink2,
+                ),
+              ],
+            ),
+          ),
+          if (expanded) ...[
+            const SizedBox(height: S.x3),
+            Text(
+              'Azione Intent: wtf.openstrap.openstrap_edge.ACTION_BUZZ\n'
+              'Extra opzionale: pattern = 0 (Normale) | 1 (Sveglia) | 2 (Veloce)\n'
+              'Extra obbligatorio: token (copiabile sotto)',
+              style: F.cap.copyWith(color: p.ink2),
+            ),
+            if (token != null && token!.isNotEmpty) ...[
+              const SizedBox(height: S.x3),
+              BigButton(
+                copied ? 'Token copiato' : 'Copia token autenticazione',
+                icon: copied ? LucideIcons.check : LucideIcons.copy,
+                color: C.indigo,
+                soft: true,
+                onTap: onCopyToken,
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+// ── Notification History Tab (In-RAM Only) ───────────────────────────────────
+
+class _HistorySection extends StatelessWidget {
+  const _HistorySection({
+    required this.history,
+    required this.relay,
+    required this.onClear,
+    required this.onCreateFrom,
+  });
+
+  final List<NotificationHistoryEntry> history;
+  final NotificationRelay relay;
+  final VoidCallback onClear;
+  final ValueChanged<NotificationHistoryEntry> onCreateFrom;
+
+  String _fmtTime(DateTime dt) =>
+      '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Ultime 40 notifiche solo in RAM (mai salvate su disco). Tocca “Crea regola” per filtrarne subito una.',
+                style: F.cap.copyWith(color: p.ink2),
+              ),
+            ),
+            if (history.isNotEmpty) ...[
+              const SizedBox(width: S.x2),
+              Pressable(
+                onTap: onClear,
+                child: Pill('Svuota', C.n500, icon: LucideIcons.trash2),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: S.x3),
+        if (history.isEmpty)
+          Surface(
+            pad: const EdgeInsets.all(S.x5),
+            child: Column(
+              children: [
+                Icon(LucideIcons.inbox, size: 28, color: p.ink2),
+                const SizedBox(height: S.x2),
+                Text(
+                  'Nessuna notifica ricevuta finora',
+                  style: F.head.copyWith(color: p.ink),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: S.x1),
+                Text(
+                  relay.enabled && relay.permissionGranted
+                      ? 'Appena arriva una notifica sul telefono comparirà qui con il pulsante per trasformarla in una regola.'
+                      : 'Attiva le regole notifiche e concedi il permesso qui sopra per iniziare a vedere le notifiche.',
+                  style: F.cap.copyWith(color: p.ink2),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          )
+        else
+          for (final entry in history) ...[
+            Surface(
+              pad: const EdgeInsets.all(S.x3),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _HistoryIcon(
+                        label: relay.displayNameFor(entry.packageName),
+                        bytes: entry.iconBytes ?? relay.iconFor(entry.packageName),
+                      ),
+                      const SizedBox(width: S.x2),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              relay.displayNameFor(entry.packageName),
+                              style: F.body.copyWith(color: p.ink),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              entry.packageName,
+                              style: F.cap.copyWith(color: p.ink2),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        _fmtTime(entry.receivedAt),
+                        style: F.cap.copyWith(color: p.ink2),
+                      ),
+                    ],
+                  ),
+                  if (entry.title.trim().isNotEmpty) ...[
+                    const SizedBox(height: S.x2),
+                    Text(
+                      entry.title.trim(),
+                      style: F.body.copyWith(color: p.ink),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  if (entry.body.trim().isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      entry.body.trim(),
+                      style: F.cap.copyWith(color: p.ink2),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  const SizedBox(height: S.x2),
+                  Row(
+                    children: [
+                      if (entry.matchedActionSummary != null)
+                        Pill(
+                          'Attivata: ${entry.matchedActionSummary}',
+                          C.green,
+                          icon: LucideIcons.check,
+                        )
+                      else
+                        Text(
+                          'Nessuna regola attivata',
+                          style: F.cap.copyWith(color: p.ink2),
+                        ),
+                      const Spacer(),
+                      Pressable(
+                        onTap: () => onCreateFrom(entry),
+                        child: Pill(
+                          'Crea regola',
+                          C.crimson,
+                          icon: LucideIcons.plus,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: S.x2),
+          ],
+      ],
+    );
+  }
+}
+
+class _HistoryIcon extends StatelessWidget {
+  const _HistoryIcon({required this.label, this.bytes});
+  final String label;
+  final Uint8List? bytes;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final b = bytes;
+    if (b != null && b.isNotEmpty) {
+      return ClipRRect(
+        borderRadius: R.rSm,
+        child: Image.memory(
+          b,
+          width: 28,
+          height: 28,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _fallback(p),
+        ),
+      );
+    }
+    return _fallback(p);
+  }
+
+  Widget _fallback(P p) {
+    final letter = label.trim().isEmpty ? '?' : label.trim()[0].toUpperCase();
+    return Container(
+      width: 28,
+      height: 28,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: p.wash(C.blue), borderRadius: R.rSm),
+      child: Text(letter, style: F.cap.copyWith(color: p.on(C.blue))),
     );
   }
 }

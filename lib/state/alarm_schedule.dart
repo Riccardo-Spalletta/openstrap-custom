@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../ble/ble_engine.dart';
 import '../ble/ble_state.dart' show AlarmConfirmation;
+import '../models/band_alarm.dart';
 
 /// The physical band that received the persisted SET_ALARM.
 const kAlarmRemoteId = 'alarm_remote_id';
@@ -310,16 +311,42 @@ Future<AlarmArmResult> armNextScheduledOccurrence({
   DateTime? now,
 }) async {
   final next = nextAlarmOccurrence(schedule, now ?? DateTime.now());
+  return _armNextInstant(
+    engine: engine,
+    next: next,
+    currentArmedEpoch: currentArmedEpoch,
+  );
+}
+
+/// Arms [engine] with the earliest upcoming occurrence from the phone-clock
+/// [alarms] list (multiple alarms per day, custom repeating weekdays, and
+/// one-shot alarms). Disables the strap alarm when no enabled alarm remains.
+Future<AlarmArmResult> armNextBandAlarmOccurrence({
+  required BleEngine engine,
+  required List<BandAlarm> alarms,
+  required int? currentArmedEpoch,
+  DateTime? now,
+}) async {
+  final next = nextBandAlarmOccurrence(alarms, now ?? DateTime.now())?.at;
+  return _armNextInstant(
+    engine: engine,
+    next: next,
+    currentArmedEpoch: currentArmedEpoch,
+  );
+}
+
+Future<AlarmArmResult> _armNextInstant({
+  required BleEngine engine,
+  required DateTime? next,
+  required int? currentArmedEpoch,
+}) async {
   if (next == null) {
-    // Nothing enabled. Toggling every weekday off individually (rather than
+    // Nothing enabled. Toggling every alarm off individually (rather than
     // an explicit cancel-all) must not leave the strap holding its last arm
     // forever — nothing else in this flow ever tells the band to give it up.
     if (currentArmedEpoch == null) {
       return (epoch: null, disabled: false, failed: false, echoed: false);
     }
-    // Only report the disable once it reached the band: the caller clears
-    // the armed epoch on `disabled`, and with it gone this branch never
-    // runs again, so a failed write would leave the strap armed for good.
     if (!await engine.disableAlarm()) {
       return (epoch: null, disabled: false, failed: true, echoed: false);
     }

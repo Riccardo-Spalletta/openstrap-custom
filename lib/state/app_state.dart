@@ -84,6 +84,7 @@ import '../stress/breath_phases.dart';
 // scheduler is imported under an alias rather than shadowed by it.
 import '../data/auto_backup.dart' as backup
     show runBackupIfDue, selectedBackupFolder, saveBackupFolder, deleteAutomaticBackups;
+import '../models/band_alarm.dart';
 import 'alarm_schedule.dart';
 import 'derive_coordinator.dart';
 import 'gesture_controller.dart';
@@ -400,6 +401,7 @@ class AppState extends ChangeNotifier {
   /// Exposed for the settings UI; buzzes via the live BLE engine when connected.
   late final NotificationRelay notificationRelay = NotificationRelay(
     buzz: () => engine.buzz(),
+    buzzPattern: (pattern) => engine.buzzPatternDelivered(pattern),
     isConnected: () => engine.isConnected,
   );
 
@@ -2057,6 +2059,7 @@ class AppState extends ChangeNotifier {
       // engine's callback shape for a value it does not have.
       onEvent: (id, ts, hex, profile) =>
           _onLiveEvent(id, ts, hex, profile, LocalDb.kPrimaryDeviceId),
+      onUserDoubleTap: _onBandDoubleTapDismiss,
       onEcgEvent: (e) => _ecgTransport?.onEngineEvent(e),
       onReadyEcgRecovery: _recoverEcgGuardOnReady,
       // Gated for the same reason as [_onRecord] — this one is wired straight
@@ -3291,7 +3294,26 @@ class AppState extends ChangeNotifier {
     // still log water.
     _handleAlarmEvent(id, ts,
         hex: hex, bodyVerified: profile == proto.BandProfile.gen4);
+    if (id == 14 && (notificationRelay.isLooping || isBuzzLoopActive)) {
+      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final age = nowSec - ts;
+      final isStale = ts > 0 && age > 6 && age < 86400;
+      if (!isStale) {
+        _onBandDoubleTapDismiss();
+        return;
+      }
+    }
     _gestureController.onEvent(id, ts, hex);
+  }
+
+  void _onBandDoubleTapDismiss() {
+    if (notificationRelay.isLooping) {
+      _log('[notify] band double-tap stopped active notification vibration loop');
+      notificationRelay.stopActiveLoop();
+    }
+    if (isBuzzLoopActive) {
+      stopBuzzLoop();
+    }
   }
 
   /// Why start-up failed, or null if it did not. Drives [AppRoute.failed].
@@ -3691,8 +3713,9 @@ class AppState extends ChangeNotifier {
         medDefs: meds.defs,
         medDosesToday: meds.doses,
         armedTonight: _alarmArmedTonight,
-        alarmExpectedTonight:
-            scheduleExpectsAlarmTonight(_schedule, DateTime.now()),
+        alarmExpectedTonight: _bandAlarmsLoaded
+            ? bandAlarmsExpectAlarmTonight(_bandAlarms, DateTime.now())
+            : scheduleExpectsAlarmTonight(_schedule, DateTime.now()),
       );
       // The strap-buzz half of the medication reminder, off the SAME schedule
       // read the OS dose slots above were armed from — one read feeds both
@@ -5550,14 +5573,80 @@ class AppState extends ChangeNotifier {
   List<AlarmScheduleEntry> _schedule = fillDefaultAlarmSchedule(const []);
   List<AlarmScheduleEntry> get alarmSchedule => _schedule;
 
+  // Phone-clock-style multi-alarm list (repeating on chosen weekdays, multiple
+  // alarms per day, and one-shot alarms that auto-delete after firing).
+  List<BandAlarm> _bandAlarms = const [];
+  bool _bandAlarmsLoaded = false;
+  List<BandAlarm> get bandAlarms => _bandAlarms;
+
   Future<void> _loadAlarmSchedule() async {
     try {
       final rows = await LocalDb.alarmScheduleRows();
       _schedule = fillDefaultAlarmSchedule(
           [for (final r in rows) AlarmScheduleEntry.fromRow(r)]);
+      final prefs = await SharedPreferences.getInstance();
+      final loaded = await loadBandAlarms(prefs, legacySchedule: _schedule);
+      final pruned = pruneSpentOneShotAlarms(loaded, DateTime.now());
+      _bandAlarms = sortBandAlarms(pruned.alarms);
+      _bandAlarmsLoaded = true;
+      if (pruned.changed) {
+        await saveBandAlarms(prefs, _bandAlarms);
+      }
     } catch (e) {
       _log('[alarm] schedule load failed: $e');
     }
+  }
+
+  /// Create or update a phone-clock-style [BandAlarm] and immediately arm the
+  /// earliest upcoming alarm on the connected band. Returns false when offline
+  /// or if the band did not accept the write (the alarm stays saved locally and
+  /// will be armed on next connect/sync).
+  Future<bool> saveBandAlarm(BandAlarm alarm) async {
+    for (var d = _disableInFlight; d != null; d = _disableInFlight) {
+      await d;
+    }
+    final resolved = alarm.withResolvedOneShot(DateTime.now());
+    final nextList = sortBandAlarms([
+      ..._bandAlarms.where((a) => a.id != resolved.id),
+      resolved,
+    ]);
+    _bandAlarms = nextList;
+    _bandAlarmsLoaded = true;
+    final prefs = await SharedPreferences.getInstance();
+    await saveBandAlarms(prefs, _bandAlarms);
+    await prefs.remove('alarm_schedule_cleared');
+    notifyListeners();
+    unawaited(_ensureRemindersScheduled());
+    if (!isConnected) return false;
+    return _armNextAlarmOccurrence();
+  }
+
+  /// Toggle a single [BandAlarm] on or off and immediately update the band.
+  Future<bool> toggleBandAlarm(String id, bool enabled) async {
+    final idx = _bandAlarms.indexWhere((a) => a.id == id);
+    if (idx < 0) return false;
+    final updated = _bandAlarms[idx]
+        .copyWith(enabled: enabled)
+        .withResolvedOneShot(DateTime.now());
+    return saveBandAlarm(updated);
+  }
+
+  /// Delete a single [BandAlarm] and immediately re-arm the next remaining
+  /// alarm (or disable the band alarm if none remain enabled).
+  Future<bool> deleteBandAlarm(String id) async {
+    for (var d = _disableInFlight; d != null; d = _disableInFlight) {
+      await d;
+    }
+    _bandAlarms = sortBandAlarms(
+      _bandAlarms.where((a) => a.id != id).toList(growable: false),
+    );
+    _bandAlarmsLoaded = true;
+    final prefs = await SharedPreferences.getInstance();
+    await saveBandAlarms(prefs, _bandAlarms);
+    notifyListeners();
+    unawaited(_ensureRemindersScheduled());
+    if (!isConnected) return false;
+    return _armNextAlarmOccurrence();
   }
 
   /// One-time 49→50 seed: a legacy single-alarm value with nothing yet in
@@ -5627,6 +5716,25 @@ class AppState extends ChangeNotifier {
     );
     // The user chose a slot: the schedule is no longer "cancelled".
     await (await SharedPreferences.getInstance()).remove('alarm_schedule_cleared');
+    // Keep legacy Siri / weekday callers in sync with the multi-alarm store.
+    if (_bandAlarmsLoaded) {
+      final legacyId = 'weekday_${next.weekday}';
+      final updated = [
+        ..._bandAlarms.where((a) => a.id != legacyId),
+        if (next.enabled)
+          BandAlarm(
+            id: legacyId,
+            hour: next.hour,
+            minute: next.minute,
+            enabled: true,
+            weekdays: [next.weekday],
+            deleteAfterFire: false,
+            smartWindowMinutes: next.smartWindowMinutes,
+          ),
+      ];
+      _bandAlarms = sortBandAlarms(updated);
+      await saveBandAlarms(await SharedPreferences.getInstance(), _bandAlarms);
+    }
     await _loadAlarmSchedule();
     notifyListeners();
     // The 7pm "no alarm set for tonight" check keys off the schedule: a night
@@ -5699,12 +5807,28 @@ class AppState extends ChangeNotifier {
       // the write waits for its reply; the result then belongs to a band that
       // is no longer the paired one (see [_onArmed]).
       final armedFor = paired?.remoteId;
-      final result = await armNextScheduledOccurrence(
-        engine: engine,
-        schedule: _schedule,
-        currentArmedEpoch: _savedAlarm ?? device.alarmEpoch,
-        now: alarmRearmFrom(DateTime.now(), firedEpoch),
-      );
+      final rearmNow = alarmRearmFrom(DateTime.now(), firedEpoch);
+      if (_bandAlarmsLoaded) {
+        final pruned = pruneSpentOneShotAlarms(_bandAlarms, rearmNow);
+        if (pruned.changed) {
+          _bandAlarms = sortBandAlarms(pruned.alarms);
+          await saveBandAlarms(prefs, _bandAlarms);
+          notifyListeners();
+        }
+      }
+      final result = _bandAlarmsLoaded
+          ? await armNextBandAlarmOccurrence(
+              engine: engine,
+              alarms: _bandAlarms,
+              currentArmedEpoch: _savedAlarm ?? device.alarmEpoch,
+              now: rearmNow,
+            )
+          : await armNextScheduledOccurrence(
+              engine: engine,
+              schedule: _schedule,
+              currentArmedEpoch: _savedAlarm ?? device.alarmEpoch,
+              now: rearmNow,
+            );
       if (result.disabled) {
         // Every weekday got disabled since the last arm — the strap doesn't
         // give up its old alarm on its own (PR #329 review).
@@ -5834,7 +5958,9 @@ class AppState extends ChangeNotifier {
       if (!isConnected) return;
       final epoch = alarmEpoch;
       if (epoch == null || epoch == _smartWakeFiredForEpoch) return;
-      final armed = armedSmartWakeWindow(epoch: epoch, schedule: _schedule);
+      final armed = _bandAlarmsLoaded
+          ? armedBandAlarmSmartWakeWindow(epoch: epoch, alarms: _bandAlarms)
+          : armedSmartWakeWindow(epoch: epoch, schedule: _schedule);
       if (armed == null) return;
       // The arm this detection belongs to. Every asynchronous step below can
       // outlive it (alarm cleared or re-armed, app torn down), so the buzz is
@@ -6467,6 +6593,15 @@ class AppState extends ChangeNotifier {
     await prefs.setBool('alarm_schedule_cleared', true);
     await LocalDb.clearAlarmSchedule();
     _schedule = fillDefaultAlarmSchedule(const []);
+    if (_bandAlarmsLoaded) {
+      // Cancel-all: drop one-shot alarms and switch off repeating alarms so
+      // nothing silently re-arms on the next connect/sync.
+      _bandAlarms = sortBandAlarms([
+        for (final a in _bandAlarms)
+          if (!a.isOneShot) a.copyWith(enabled: false, clearOneShotEpoch: true),
+      ]);
+      await saveBandAlarms(prefs, _bandAlarms);
+    }
     notifyListeners();
     // Nothing is scheduled now, so the 7pm "no alarm set for tonight" check
     // armed earlier today must go too.
@@ -6668,7 +6803,9 @@ class AppState extends ChangeNotifier {
   Future<void> _refreshHighFreqWakeWindowOnce() async {
     if (!engine.isConnected) return;
     try {
-      final armed = armedSmartWakeWindow(epoch: alarmEpoch, schedule: _schedule);
+      final armed = _bandAlarmsLoaded
+          ? armedBandAlarmSmartWakeWindow(epoch: alarmEpoch, alarms: _bandAlarms)
+          : armedSmartWakeWindow(epoch: alarmEpoch, schedule: _schedule);
       final plan = await HighFreqWakeWindow.planNow(
         scheduledWindowEnd: armed?.windowEnd,
         scheduledWindowMinutes: armed?.minutes ?? 0,

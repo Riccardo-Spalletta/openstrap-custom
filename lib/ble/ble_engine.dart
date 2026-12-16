@@ -1002,6 +1002,10 @@ class BleEngine {
   final LogSink? log;
   final EventSink? onEvent;
 
+  /// Fired when the strap reports `EventId.hapticsTerminated` with cause
+  /// `user_double_tap` (the wearer tapped the band to silence a running haptic).
+  final void Function()? onUserDoubleTap;
+
   /// If provided, historical-drain records are buffered and flushed in batches
   /// (one DB transaction per ACK boundary) instead of one-by-one via [onRecord].
   final BatchSink? onRecordsBatch;
@@ -1064,6 +1068,7 @@ class BleEngine {
     required this.onState,
     this.log,
     this.onEvent,
+    this.onUserDoubleTap,
     this.onRecordsBatch,
     this.onDataStored,
     this.onLiveFrame,
@@ -6839,6 +6844,9 @@ class BleEngine {
         _lastHapticsTerminationTs = event.tsEpoch;
         _log('[ALARM] haptics terminated: cause=$_lastHapticsTermination '
             'code=${f['haptics_termination_code']} ts=${event.tsEpoch}');
+        if (_lastHapticsTermination == 'user_double_tap') {
+          onUserDoubleTap?.call();
+        }
         return;
       case EventId.highFreqSyncPrompt:
         _log(

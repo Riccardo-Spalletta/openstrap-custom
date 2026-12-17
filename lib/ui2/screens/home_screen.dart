@@ -28,6 +28,7 @@ import '../../l10n/date_text.dart';
 // only three of them and they are read together.
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui show TextDirection;
 
 import '../../sync/update_service.dart' show UpdateService, OtaProgress;
@@ -73,6 +74,7 @@ import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/units_controller.dart';
 import '../../theme/theme_switcher.dart' show themedRoute;
 import '../activity/day_strain.dart' show DayStrainDetail;
+import '../onboarding/splash.dart' show poohwLoadingView;
 import '../profile/alarm.dart'
     show AlarmArmState, alarmArmOf, alarmDoor, alarmGlanceCard;
 import '../profile/devices.dart' show RePair, formatDayTime;
@@ -1351,6 +1353,11 @@ class _RingState {
   /// arc. Null for every other ring and state.
   final List<SleepArc>? arcs;
 
+  /// Optional target marker and band fractions (0…1), e.g. daily strain target.
+  final double? targetFrac;
+  final double? targetLoFrac;
+  final double? targetHiFrac;
+
   const _RingState(
     this.kind,
     this.label,
@@ -1366,6 +1373,9 @@ class _RingState {
     this.why,
     this.provisional = false,
     this.arcs,
+    this.targetFrac,
+    this.targetLoFrac,
+    this.targetHiFrac,
   });
 
   /// A number that may still move (the night is still draining), drawn grey.
@@ -1433,14 +1443,38 @@ _RingState _ringOf(HomeRingKind k, HomeData d, AppLocalizations? l) {
     case HomeRingKind.strain:
       final v = d.strain.value;
       // 0–21 is the scale's own ceiling, not a target invented here.
-      return v == null
-          ? _gap(k, l?.homeRingStrain ?? 'Strain', LucideIcons.zap, C.purple,
-              d.strain, l?.homeRingNoStrain ?? 'No strain', l, unit: 'days')
-          : _RingState(k, l?.homeRingStrain ?? 'Strain', LucideIcons.zap, C.purple,
-              value: displayFixed(v, 1), sub: l?.homeStrainOf21 ?? 'of 21',
-              // Bounded 0-21 scale: out of range is bad data, not overflow.
-              frac: (v / 21).clamp(0.0, 1.0),
-              );
+      if (v == null) {
+        return _gap(k, l?.homeRingStrain ?? 'Strain', LucideIcons.zap, C.purple,
+            d.strain, l?.homeRingNoStrain ?? 'No strain', l, unit: 'days');
+      }
+      final tVal = (d.strainTarget?['value'] as num?)?.toDouble();
+      final tLo = (d.strainTarget?['low'] as num?)?.toDouble();
+      final tHi = (d.strainTarget?['high'] as num?)?.toDouble();
+      final of21 = l?.homeStrainOf21 ?? 'of 21';
+      final String sub;
+      final List<String> alts;
+      if (tVal != null) {
+        final tStr = displayFixed(tVal, 1);
+        if (l?.localeName.startsWith('it') == true) {
+          sub = 'ob. $tStr · $of21';
+          alts = ['ob. $tStr', of21];
+        } else {
+          sub = '$of21 · aim $tStr';
+          alts = ['aim $tStr', of21];
+        }
+      } else {
+        sub = of21;
+        alts = const [];
+      }
+      return _RingState(k, l?.homeRingStrain ?? 'Strain', LucideIcons.zap, C.purple,
+          value: displayFixed(v, 1),
+          sub: sub,
+          alts: alts,
+          // Bounded 0-21 scale: out of range is bad data, not overflow.
+          frac: (v / 21).clamp(0.0, 1.0),
+          targetFrac: tVal == null ? null : (tVal / 21).clamp(0.0, 1.0),
+          targetLoFrac: tLo == null ? null : (tLo / 21).clamp(0.0, 1.0),
+          targetHiFrac: tHi == null ? null : (tHi / 21).clamp(0.0, 1.0));
     case HomeRingKind.sleep:
       final label = l?.homeRingSleep ?? 'Sleep';
       final v = d.sleepMin.value;
@@ -1542,6 +1576,93 @@ List<RingArc>? _stageArcs(_RingState r, P p) {
   ];
 }
 
+/// Paints the optional target range band and/or target tick mark on a ring
+/// using the exact same center/radius/start-angle geometry as [Ring].
+class _RingTargetPainter extends CustomPainter {
+  final double? targetFrac, targetLoFrac, targetHiFrac;
+  final double stroke;
+  final Color bandColor, tickColor;
+  final Color? trackColor;
+  final bool drawBand, drawTick;
+
+  const _RingTargetPainter({
+    this.targetFrac,
+    this.targetLoFrac,
+    this.targetHiFrac,
+    required this.stroke,
+    required this.bandColor,
+    required this.tickColor,
+    this.trackColor,
+    this.drawBand = true,
+    this.drawTick = true,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (math.min(size.width, size.height) - stroke) / 2;
+    if (radius <= 0) return;
+
+    if (trackColor != null) {
+      canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..color = trackColor!,
+      );
+    }
+
+    if (drawBand &&
+        targetLoFrac != null &&
+        targetHiFrac != null &&
+        targetHiFrac! > targetLoFrac!) {
+      final start = -math.pi / 2 + 2 * math.pi * targetLoFrac!;
+      final sweep = 2 * math.pi * (targetHiFrac! - targetLoFrac!);
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        start,
+        sweep,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..strokeCap = StrokeCap.round
+          ..color = bandColor,
+      );
+    }
+
+    if (drawTick && targetFrac != null) {
+      final angle = -math.pi / 2 + 2 * math.pi * targetFrac!;
+      final rInner = radius - stroke * 0.65;
+      final rOuter = radius + stroke * 0.65;
+      final dir = Offset(math.cos(angle), math.sin(angle));
+      canvas.drawLine(
+        center + dir * rInner,
+        center + dir * rOuter,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0
+          ..strokeCap = StrokeCap.round
+          ..color = tickColor,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RingTargetPainter o) =>
+      o.targetFrac != targetFrac ||
+      o.targetLoFrac != targetLoFrac ||
+      o.targetHiFrac != targetHiFrac ||
+      o.stroke != stroke ||
+      o.bandColor != bandColor ||
+      o.tickColor != tickColor ||
+      o.trackColor != trackColor ||
+      o.drawBand != drawBand ||
+      o.drawTick != drawTick;
+}
+
 /// The dial itself. An empty [frac] draws the track and nothing else — which is
 /// exactly what [Ring] already does with a zero sweep.
 class _Dial extends StatelessWidget {
@@ -1553,7 +1674,29 @@ class _Dial extends StatelessWidget {
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
+    final stageArcs = _stageArcs(r, p);
+    final hasBand = !r.calibrating &&
+        stageArcs == null &&
+        r.targetLoFrac != null &&
+        r.targetHiFrac != null &&
+        r.targetHiFrac! > r.targetLoFrac!;
+    final hasTick =
+        !r.calibrating && stageArcs == null && r.targetFrac != null;
     return Stack(alignment: Alignment.center, children: [
+      if (hasBand)
+        CustomPaint(
+          size: Size.infinite,
+          painter: _RingTargetPainter(
+            targetLoFrac: r.targetLoFrac,
+            targetHiFrac: r.targetHiFrac,
+            stroke: stroke,
+            bandColor: p.wash(r.color),
+            tickColor: p.ink,
+            trackColor: p.track,
+            drawBand: true,
+            drawTick: false,
+          ),
+        ),
       CustomPaint(
         size: Size.infinite,
         // Calibrating draws as discrete dashes filling in night by night;
@@ -1564,15 +1707,28 @@ class _Dial extends StatelessWidget {
             // "6 of 14" draws as 14 divisions with 6 filled.
             ? DashedRing(r.frac ?? 0, r.arc(p), p.track,
                 stroke: stroke, segments: r.need ?? 24)
-            : _stageArcs(r, p) != null
-            ? StageRing(_stageArcs(r, p)!, p.track,
+            : stageArcs != null
+            ? StageRing(stageArcs, p.track,
                 stroke: stroke, t: animate(c, 1), background: p.card)
-            : Ring(r.frac ?? 0, r.arc(p), p.track,
+            : Ring(r.frac ?? 0, r.arc(p),
+                hasBand ? Colors.transparent : p.track,
                 stroke: stroke,
                 t: animate(c, 1),
                 solid: r.measured,
                 background: p.card),
       ),
+      if (hasTick)
+        CustomPaint(
+          size: Size.infinite,
+          painter: _RingTargetPainter(
+            targetFrac: r.targetFrac,
+            stroke: stroke,
+            bandColor: p.wash(r.color),
+            tickColor: p.ink,
+            drawBand: false,
+            drawTick: true,
+          ),
+        ),
       Icon(r.icon, size: icon, color: r.ink(p)),
     ]);
   }
@@ -1836,6 +1992,9 @@ class HomeData {
   final int napMin;
   final double preSleepStrain;
 
+  /// Daily Baevsky Stress Index score (0..100), used to modulate awake drain.
+  final double? stressScore;
+
   /// Yesterday's waking-day context when today has no sleep or readiness yet
   /// (e.g. still awake after midnight before going to bed).
   final BodyBatteryCarryOver? batteryCarryOver;
@@ -1867,6 +2026,7 @@ class HomeData {
     this.wakeTs,
     this.napMin = 0,
     this.preSleepStrain = 0.0,
+    this.stressScore,
     this.batteryCarryOver,
   });
 
@@ -1891,6 +2051,8 @@ class HomeData {
         sleepProvisional: sleepProvisional,
         wakeTs: wakeTs,
         napMin: napMin,
+        preSleepStrain: preSleepStrain,
+        stressScore: stressScore,
         batteryCarryOver: batteryCarryOver,
         heldOverNight: heldOverNight,
         illnessState: state,
@@ -1917,11 +2079,20 @@ class HomeData {
     final profile = await repo.getProfile();
     // The three getters read the same stored day: decode it once, not three
     // times per arrow tap.
-    final (overview, strain, sleep) = await repo.sharingDayReads(() async => (
-          await repo.getDayOverview(date),
-          await repo.getDayStrain(date),
-          await repo.getDaySleepV2(date),
-        ));
+    double? stressScore;
+    final (overview, strain, sleep) = await repo.sharingDayReads(() async {
+      final ov = await repo.getDayOverview(date);
+      final st = await repo.getDayStrain(date);
+      final sl = await repo.getDaySleepV2(date);
+      try {
+        final stressData = await repo.getDayStress(date);
+        final sMap = stressData['stress'];
+        if (sMap is Map) {
+          stressScore = (sMap['score'] as num?)?.toDouble();
+        }
+      } catch (_) {}
+      return (ov, st, sl);
+    });
     final readiness = metricOf(overview['readiness']);
     // Same lookup [load] does for today, for the same reason: the ring's
     // shortfall explanation needs the stored diagnostic, and a day the
@@ -1957,6 +2128,7 @@ class HomeData {
       wakeTs: batSleep.wakeTs,
       napMin: batSleep.napMin,
       preSleepStrain: preSleepStrain,
+      stressScore: stressScore,
       stepGoal: (profile['step_goal'] as num?)?.toInt() ?? kDefaultStepGoal,
     );
   }
@@ -1964,7 +2136,7 @@ class HomeData {
   static Future<HomeData> load(LocalRepository repo, [AppLocalizations? l]) async {
     // getToday and the night's stage read decode the same stored day bundle:
     // read both in one scope, so the UI isolate decodes it once per reload.
-    final (today, stages, batSleep, preSleepStrain) =
+    final (today, stages, batSleep, preSleepStrain, stressScore) =
         await repo.sharingDayReads(() async {
       final t = await repo.getToday();
       final sl = t['sleep'];
@@ -2014,11 +2186,22 @@ class HomeData {
           );
         } catch (_) {}
       }
+      double? dayStressScore;
+      if (day != null) {
+        try {
+          final stressData = await repo.getDayStress(day);
+          final sMap = stressData['stress'];
+          if (sMap is Map) {
+            dayStressScore = (sMap['score'] as num?)?.toDouble();
+          }
+        } catch (_) {}
+      }
       return (
         t,
         st,
         (wakeTs: resolvedWakeTs, napMin: sleepCtx.napMin),
         preStrain,
+        dayStressScore,
       );
     });
     final cd = await repo.getInsights();
@@ -2082,12 +2265,21 @@ class HomeData {
         todayDt != null &&
         calendarDaysBetween(heldOverDt, todayDt) == 1) {
       try {
+        double? prevStressScore;
         final (prevOverview, prevStrain, prevSleep) =
-            await repo.sharingDayReads(() async => (
-                  await repo.getDayOverview(heldOver),
-                  await repo.getDayStrain(heldOver),
-                  await repo.getDaySleepV2(heldOver),
-                ));
+            await repo.sharingDayReads(() async {
+          final ov = await repo.getDayOverview(heldOver);
+          final st = await repo.getDayStrain(heldOver);
+          final sl = await repo.getDaySleepV2(heldOver);
+          try {
+            final stressData = await repo.getDayStress(heldOver);
+            final sMap = stressData['stress'];
+            if (sMap is Map) {
+              prevStressScore = (sMap['score'] as num?)?.toDouble();
+            }
+          } catch (_) {}
+          return (ov, st, sl);
+        });
         final prevCtx = extractSleepBatteryContext(prevSleep);
         final prevReadiness = metricOf(prevOverview['readiness']).value?.toDouble();
         final prevSleepMin = metricOf(prevSleep['duration_min']).value?.toDouble();
@@ -2098,6 +2290,7 @@ class HomeData {
             sleepMin: prevSleepMin,
             sleepNeedMin: metricOf(prevSleep['need_min']).value?.toDouble(),
             strain: metricOf(prevStrain['strain']).value?.toDouble(),
+            stressScore: prevStressScore,
             wakeTs: prevCtx.wakeTs,
             napMin: prevCtx.napMin,
           );
@@ -2123,6 +2316,7 @@ class HomeData {
       wakeTs: batSleep.wakeTs,
       napMin: batSleep.napMin,
       preSleepStrain: preSleepStrain,
+      stressScore: stressScore,
       batteryCarryOver: batteryCarryOver,
       rhr: overnightMetric(today, d('resting_hr'), l),
       steps: metricOf(d('steps')),
@@ -2494,6 +2688,10 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
     final d = _d;
     final g = _greeting(widget.hour ?? DateTime.now().hour, l);
 
+    if (d == null && _loading) {
+      return poohwLoadingView(c);
+    }
+
     if (d == null) {
       return _refreshable(ListView(padding: pad, children: [
         const SizedBox(height: S.x8),
@@ -2510,9 +2708,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
         ],
         const SizedBox(height: S.x3),
         const DetectedActivitiesCard(),
-        if (_loading)
-          const Center(child: CircularProgressIndicator())
-        else if (_failed)
+        if (_failed)
           StatusCard(
             _day == null
                 ? (l?.homeLoadFailedTitle ?? 'Today could not be read')
@@ -2552,7 +2748,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
               child: Text(l?.homeBackToToday ?? 'Back to today'),
             ),
           ),
-        if (!_loading && !_failed && widget.data == null) ...[
+        if (!_failed && widget.data == null) ...[
           const SizedBox(height: S.x3),
           firstWeekCard(c, days: _days.length, strainScored: false),
         ],
@@ -2687,19 +2883,19 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
           const _PoohwUpdateCard(),
           const SizedBox(height: S.x3),
         ],
+        // A sync or a derive in flight on an ordinary morning. It used to show
+        // only on a bare day, so yesterday's rings sat on screen during a sync
+        // with nothing but a grey "Synced through" line to say anything moved.
+        if (!bare)
+          if (_phaseStatusCard(c, l) case final phase?) ...[
+            phase,
+            const SizedBox(height: S.x3),
+          ],
         LiveHrCard(
           onTap: () => go(c, DayHeartRateScreen(day: _day)),
         ),
         const SizedBox(height: S.x3),
       ],
-      // A sync or a derive in flight on an ordinary morning. It used to show
-      // only on a bare day, so yesterday's rings sat on screen during a sync
-      // with nothing but a grey "Synced through" line to say anything moved.
-      if (!bare && isToday)
-        if (_phaseStatusCard(c, l) case final phase?) ...[
-          phase,
-          const SizedBox(height: S.x3),
-        ],
       // The active wearable's day, cell by cell. Nothing on a WHOOP-only
       // install, nor when the screen is handed its data.
       if (widget.data == null)
@@ -2724,6 +2920,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
               strain: d.strain.value?.toDouble(),
               preSleepStrain: d.preSleepStrain,
               strainTarget: (d.strainTarget?['value'] as num?)?.toDouble(),
+              stressScore: d.stressScore,
               napMin: d.napMin,
               wakeTs: d.wakeTs,
               now: widget.now,
@@ -2816,6 +3013,7 @@ class _HomeScreenState extends State<HomeScreen> with RevisionReload {
             strain: d.strain.value?.toDouble(),
             preSleepStrain: d.preSleepStrain,
             strainTarget: (d.strainTarget?['value'] as num?)?.toDouble(),
+            stressScore: d.stressScore,
             napMin: d.napMin,
             wakeTs: d.wakeTs,
             now: widget.now,

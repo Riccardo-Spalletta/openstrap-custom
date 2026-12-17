@@ -24,10 +24,20 @@ class BandAlarmEditorSheet extends StatefulWidget {
     super.key,
     this.initial,
     this.now,
+    this.connected = false,
+    this.onTestVibration,
+    this.onStopVibration,
   });
 
   final BandAlarm? initial;
   final DateTime? now;
+  final bool connected;
+  final Future<void> Function(
+    AlarmVibrationType vibration,
+    int repeatCount,
+    bool loop,
+  )? onTestVibration;
+  final VoidCallback? onStopVibration;
 
   @override
   State<BandAlarmEditorSheet> createState() => _BandAlarmEditorSheetState();
@@ -39,6 +49,10 @@ class _BandAlarmEditorSheetState extends State<BandAlarmEditorSheet> {
   late Set<int> _weekdays; // 0=Mon..6=Sun; empty = one-shot
   late bool _deleteAfterFire;
   late int _smartWindowMinutes;
+  late AlarmVibrationType _vibration;
+  late int _vibrationRepeatCount;
+  late bool _vibrationLoop;
+  bool _testing = false;
   late TextEditingController _labelCtrl;
 
   bool get _isEditing => widget.initial != null;
@@ -54,6 +68,9 @@ class _BandAlarmEditorSheetState extends State<BandAlarmEditorSheet> {
       _weekdays = {...init.weekdays};
       _deleteAfterFire = init.deleteAfterFire;
       _smartWindowMinutes = init.smartWindowMinutes;
+      _vibration = init.vibration;
+      _vibrationRepeatCount = init.vibrationRepeatCount;
+      _vibrationLoop = init.vibrationLoop;
       _labelCtrl = TextEditingController(text: init.label);
     } else {
       final ref = widget.now ?? DateTime.now();
@@ -62,6 +79,9 @@ class _BandAlarmEditorSheetState extends State<BandAlarmEditorSheet> {
       _weekdays = {}; // Default to quick one-shot (1 tap to add repeating days)
       _deleteAfterFire = true;
       _smartWindowMinutes = 0;
+      _vibration = AlarmVibrationType.strapDefault;
+      _vibrationRepeatCount = 3;
+      _vibrationLoop = true;
       _labelCtrl = TextEditingController();
     }
   }
@@ -98,6 +118,43 @@ class _BandAlarmEditorSheetState extends State<BandAlarmEditorSheet> {
     return 'Suonerà $dayWord alle ${formatClock(_hour, _minute)}';
   }
 
+  Future<void> _toggleTestVibration() async {
+    final onTest = widget.onTestVibration;
+    if (onTest == null) return;
+    final isLoopTest = _vibration.isCustom && _vibrationLoop;
+    if (_testing && isLoopTest) {
+      widget.onStopVibration?.call();
+      setState(() => _testing = false);
+      return;
+    }
+    if (!widget.connected) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(content: Text('Connetti prima il cinturino')),
+        );
+      return;
+    }
+    setState(() => _testing = true);
+    var failed = false;
+    try {
+      await onTest(_vibration, _vibrationRepeatCount, isLoopTest);
+    } catch (e) {
+      failed = true;
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(content: Text('$e'.replaceFirst('Exception: ', ''))),
+          );
+      }
+    } finally {
+      if (mounted && (failed || !isLoopTest)) {
+        setState(() => _testing = false);
+      }
+    }
+  }
+
   void _save() {
     final sortedDays = _weekdays.toList()..sort();
     final id = widget.initial?.id ??
@@ -111,6 +168,9 @@ class _BandAlarmEditorSheetState extends State<BandAlarmEditorSheet> {
       weekdays: sortedDays,
       deleteAfterFire: sortedDays.isEmpty ? _deleteAfterFire : false,
       smartWindowMinutes: _smartWindowMinutes,
+      vibration: _vibration,
+      vibrationRepeatCount: _vibrationRepeatCount,
+      vibrationLoop: _vibrationLoop,
     ).withResolvedOneShot(widget.now ?? DateTime.now());
     Navigator.of(context).pop(BandAlarmSheetResult(alarm: draft));
   }
@@ -368,6 +428,144 @@ class _BandAlarmEditorSheetState extends State<BandAlarmEditorSheet> {
                     onTap: () => setState(() => _smartWindowMinutes = m),
                   ),
               ],
+            ),
+
+            const SizedBox(height: S.x4),
+
+            // ── Vibration Type & Repeats ──
+            Row(
+              children: [
+                Text('VIBRAZIONE', style: F.over.copyWith(color: p.ink3)),
+                const Spacer(),
+                if (widget.onTestVibration != null)
+                  Pressable(
+                    onTap: _toggleTestVibration,
+                    semanticLabel:
+                        _testing && _vibration.isCustom && _vibrationLoop
+                            ? 'Ferma prova vibrazione'
+                            : 'Prova vibrazione',
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: S.x3,
+                        vertical: S.x1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.card2,
+                        borderRadius: R.rPill,
+                        border: Border.all(
+                          color: widget.connected
+                              ? p
+                                  .on(_testing &&
+                                          _vibration.isCustom &&
+                                          _vibrationLoop
+                                      ? C.crimson
+                                      : C.blue)
+                                  .withValues(alpha: 0.45)
+                              : p.line,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _testing && _vibration.isCustom && _vibrationLoop
+                                ? LucideIcons.square
+                                : LucideIcons.vibrate,
+                            size: 14,
+                            color: widget.connected
+                                ? p.on(_testing &&
+                                        _vibration.isCustom &&
+                                        _vibrationLoop
+                                    ? C.crimson
+                                    : C.blue)
+                                : p.ink3,
+                          ),
+                          const SizedBox(width: S.x1),
+                          Text(
+                            _testing && _vibration.isCustom && _vibrationLoop
+                                ? 'Ferma'
+                                : 'Prova',
+                            style: F.cap.copyWith(
+                              color: widget.connected
+                                  ? p.on(_testing &&
+                                          _vibration.isCustom &&
+                                          _vibrationLoop
+                                      ? C.crimson
+                                      : C.blue)
+                                  : p.ink3,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: S.x2),
+            Wrap(
+              spacing: S.x2,
+              runSpacing: S.x2,
+              children: [
+                for (final v in AlarmVibrationType.values)
+                  _AlarmChip(
+                    label: v.label,
+                    selected: _vibration == v,
+                    color: C.blue,
+                    onTap: () {
+                      if (_testing) widget.onStopVibration?.call();
+                      setState(() {
+                        _vibration = v;
+                        _testing = false;
+                      });
+                    },
+                  ),
+              ],
+            ),
+            if (_vibration.isCustom) ...[
+              const SizedBox(height: S.x3),
+              Text('RIPETIZIONI', style: F.over.copyWith(color: p.ink3)),
+              const SizedBox(height: S.x2),
+              Wrap(
+                spacing: S.x2,
+                runSpacing: S.x2,
+                children: [
+                  for (final count in const [1, 3, 5])
+                    _AlarmChip(
+                      label: '$count×',
+                      selected:
+                          !_vibrationLoop && _vibrationRepeatCount == count,
+                      color: C.crimson,
+                      onTap: () {
+                        if (_testing) widget.onStopVibration?.call();
+                        setState(() {
+                          _vibrationLoop = false;
+                          _vibrationRepeatCount = count;
+                          _testing = false;
+                        });
+                      },
+                    ),
+                  _AlarmChip(
+                    label: 'Loop',
+                    selected: _vibrationLoop,
+                    color: C.crimson,
+                    onTap: () {
+                      if (_testing) widget.onStopVibration?.call();
+                      setState(() {
+                        _vibrationLoop = true;
+                        _testing = false;
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: S.x2),
+            Text(
+              _vibration.isCustom
+                  ? 'Richiede il telefono connesso. Se disconnesso, dopo 45s parte la vibrazione predefinita come riserva. Doppio tap sulla band per fermare il loop.'
+                  : 'Vibrazione autonoma del cinturino (~24s), funziona anche a telefono spento.',
+              style: F.cap.copyWith(color: p.ink2),
             ),
 
             const SizedBox(height: S.x4),

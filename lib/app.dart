@@ -374,13 +374,7 @@ class _Gate extends StatelessWidget {
 class _Loading extends StatelessWidget {
   const _Loading();
   @override
-  Widget build(BuildContext c) {
-    final p = P.of(c);
-    return Scaffold(
-      backgroundColor: p.bg,
-      body: Center(child: CircularProgressIndicator(color: p.on(C.green))),
-    );
-  }
+  Widget build(BuildContext c) => poohwLoadingView(c);
 }
 
 /// Start-up threw. The one screen whose job is to not be a spinner.

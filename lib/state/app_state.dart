@@ -93,6 +93,7 @@ import 'sync_controller.dart';
 import 'workout_controller.dart';
 import 'smart_wake.dart';
 import 'prefs.dart';
+import '../models/vibration_log.dart';
 import '../models/vibration_pattern.dart';
 import '../ble/adapters/signals.dart' show InputSignal;
 import '../ui2/profile/devices.dart' show liveSources, rankSources;
@@ -365,7 +366,16 @@ class AppState extends ChangeNotifier {
     dismissSupersededSuggestions: _dismissSupersededSuggestions,
     healthSyncEnabled: () => healthSyncEnabled,
     exportToHealth: (row) => _healthExport.exportWorkout(row),
-    buzz: () => engine.buzz(),
+    buzz: () async {
+      final ok = await engine.buzzDelivered();
+      if (ok) {
+        vibrationLog.record(
+          source: VibrationSource.workout,
+          title: 'Allenamento',
+          detail: 'Avviso zona o sessione',
+        );
+      }
+    },
     repo: () => repo,
     hostDisposed: () => _disposed,
     liveSensor: () {
@@ -383,7 +393,16 @@ class AppState extends ChangeNotifier {
     repo: () => repo,
     reconcileLiveStreams: () => engine.reconcileLiveStreams(),
     nudgeLive: _liveStreamController.nudge,
-    buzzPattern: (pattern) => engine.buzzPattern(pattern),
+    buzzPattern: (pattern) async {
+      final ok = await engine.buzzPatternDelivered(pattern);
+      if (ok) {
+        vibrationLog.record(
+          source: VibrationSource.breathing,
+          title: 'Respirazione',
+          detail: 'Cambio fase o fine sessione',
+        );
+      }
+    },
     notify: notifyListeners,
   );
 
@@ -397,18 +416,43 @@ class AppState extends ChangeNotifier {
   final GestureSettings gestureSettings = GestureSettings();
   late final GestureController _gestureController;
 
+  /// Local persistent log of every vibration sent to the strap.
+  final VibrationLogStore vibrationLog = VibrationLogStore();
+
   /// Relay selected phone-app notifications to the strap as a buzz (Android only).
   /// Exposed for the settings UI; buzzes via the live BLE engine when connected.
   late final NotificationRelay notificationRelay = NotificationRelay(
     buzz: () => engine.buzz(),
     buzzPattern: (pattern) => engine.buzzPatternDelivered(pattern),
     isConnected: () => engine.isConnected,
+    onVibrationTriggered: ({
+      required String title,
+      required String detail,
+      String? patternLabel,
+      required bool isTest,
+    }) {
+      vibrationLog.record(
+        source: isTest ? VibrationSource.test : VibrationSource.notification,
+        title: title,
+        detail: detail,
+        patternLabel: patternLabel,
+      );
+    },
   );
 
   /// Fires a strap haptic at each water-reminder slot (best-effort, only when
   /// the band is connected). Armed at launch + whenever the toggle changes.
   late final WaterBuzzer _waterBuzzer = WaterBuzzer(
-    buzz: () => engine.buzz(),
+    buzz: () async {
+      final ok = await engine.buzzDelivered();
+      if (ok) {
+        vibrationLog.record(
+          source: VibrationSource.water,
+          title: 'Promemoria acqua',
+          detail: 'È ora di bere',
+        );
+      }
+    },
     isConnected: () => engine.isConnected,
   );
 
@@ -419,7 +463,16 @@ class AppState extends ChangeNotifier {
   /// which is where the med schedule is already read for the OS slots — one
   /// read feeds both surfaces, so they cannot drift apart.
   late final MedBuzzer _medBuzzer = MedBuzzer(
-    buzz: () => engine.buzz(),
+    buzz: () async {
+      final ok = await engine.buzzDelivered();
+      if (ok) {
+        vibrationLog.record(
+          source: VibrationSource.medication,
+          title: 'Promemoria farmaci',
+          detail: 'Dose programmata',
+        );
+      }
+    },
     isConnected: () => engine.isConnected,
   );
 
@@ -2324,6 +2377,8 @@ class AppState extends ChangeNotifier {
     _sync.dispose();
     _alarmGraceTimer?.cancel();
     _alarmGraceTimer = null;
+    _customAlarmTimer?.cancel();
+    _customAlarmTimer = null;
     _breathingController.dispose();
     _workoutController.dispose();
     // The sensor's notifier OUTLIVES this object (HrsLink is a singleton), so
@@ -2833,7 +2888,15 @@ class AppState extends ChangeNotifier {
         // Strap haptic alongside the shade card — the WaterBuzzer trade in a
         // place that doesn't need its own timer: the live IMU feed this check
         // just read IS the proof of a recent link.
-        unawaited(engine.buzz());
+        unawaited(engine.buzzDelivered().then((ok) {
+          if (ok) {
+            vibrationLog.record(
+              source: VibrationSource.inactivity,
+              title: 'Promemoria movimento',
+              detail: 'Oltre 90 min senza camminare',
+            );
+          }
+        }));
       }
     } catch (_) {
       /* best-effort */
@@ -3442,6 +3505,8 @@ class AppState extends ChangeNotifier {
     // Band-gesture mapping: load the saved action + query native capabilities so the
     // settings UI knows what this platform supports. Best-effort, non-blocking.
     unawaited(gestureSettings.bootstrap());
+    // Strap vibration log (persistent local history). Best-effort.
+    unawaited(vibrationLog.load());
     // Notification relay (Android only; inert + invisible elsewhere). Best-effort.
     unawaited(notificationRelay.bootstrap());
     // DB integrity check — see _checkSchemaHealth doc. Best-effort, non-blocking.
@@ -3585,7 +3650,7 @@ class AppState extends ChangeNotifier {
         final steps = CustomVibration.parseSequenceString(latest.sequence!);
         delivered = await engine.playVibrationSequence(steps);
       } else if (latest.patternName != null && latest.patternName!.isNotEmpty) {
-        delivered = await playCustomVibrationByName(latest.patternName!);
+        delivered = await playCustomVibrationByName(latest.patternName!, log: false);
       } else if (latest.count > 1) {
         final steps = <VibrationStep>[];
         for (var i = 0; i < latest.count; i++) {
@@ -3609,6 +3674,20 @@ class AppState extends ChangeNotifier {
         _log('[tasker] buzz write failed — still queued for the next reconnect');
         return;
       }
+      final taskerDetail = latest.loop
+          ? 'Loop continuo (${latest.patternName?.isNotEmpty == true ? latest.patternName : 'pattern ${latest.pattern}'})'
+          : latest.sequence != null && latest.sequence!.isNotEmpty
+              ? 'Sequenza personalizzata'
+              : latest.patternName != null && latest.patternName!.isNotEmpty
+                  ? 'Pattern: ${latest.patternName}'
+                  : latest.count > 1
+                      ? 'Pattern ${latest.pattern} · ${latest.count}×'
+                      : 'Pattern ${latest.pattern}';
+      vibrationLog.record(
+        source: VibrationSource.tasker,
+        title: 'Tasker / MacroDroid',
+        detail: taskerDetail,
+      );
       // Native clears only if the flag is still the request we just
       // delivered (compare-and-clear); a newer one stays queued and is
       // picked up by the rerun.
@@ -5578,6 +5657,8 @@ class AppState extends ChangeNotifier {
   List<BandAlarm> _bandAlarms = const [];
   bool _bandAlarmsLoaded = false;
   List<BandAlarm> get bandAlarms => _bandAlarms;
+  Timer? _customAlarmTimer;
+  int? _firedCustomAlarmEpoch;
 
   Future<void> _loadAlarmSchedule() async {
     try {
@@ -5592,9 +5673,117 @@ class AppState extends ChangeNotifier {
       if (pruned.changed) {
         await saveBandAlarms(prefs, _bandAlarms);
       }
+      _scheduleCustomAlarmTimer();
     } catch (e) {
       _log('[alarm] schedule load failed: $e');
     }
+  }
+
+  static VibrationStepType _vibrationStepTypeFor(AlarmVibrationType v) =>
+      switch (v) {
+        AlarmVibrationType.normal => VibrationStepType.single,
+        AlarmVibrationType.fast => VibrationStepType.doubleTap,
+        AlarmVibrationType.alarm => VibrationStepType.alarm,
+        AlarmVibrationType.strapDefault => VibrationStepType.alarm,
+      };
+
+  static List<VibrationStep> _alarmVibrationSteps(
+    AlarmVibrationType vibration,
+    int repeatCount,
+  ) {
+    final stepType = _vibrationStepTypeFor(vibration);
+    final count = repeatCount.clamp(1, 5);
+    if (count == 1) return [VibrationStep(stepType)];
+    return [
+      for (var i = 0; i < count; i++) ...[
+        if (i > 0) const VibrationStep(VibrationStepType.pause, 500),
+        VibrationStep(stepType),
+      ],
+    ];
+  }
+
+  void _scheduleCustomAlarmTimer() {
+    _customAlarmTimer?.cancel();
+    _customAlarmTimer = null;
+    if (_disposed || !_bandAlarmsLoaded) return;
+    final now = DateTime.now();
+    final occ = nextBandAlarmOccurrence(_bandAlarms, now);
+    if (occ == null || !occ.alarm.vibration.isCustom) return;
+    final targetEpoch = occ.at.millisecondsSinceEpoch ~/ 1000;
+    if (_firedCustomAlarmEpoch == targetEpoch) return;
+    final delay = occ.at.difference(now);
+    final effectiveDelay = delay.isNegative
+        ? (delay.inSeconds.abs() < kCustomAlarmFallbackOffsetSec
+            ? Duration.zero
+            : null)
+        : delay;
+    if (effectiveDelay == null) return;
+    _customAlarmTimer = Timer(
+      effectiveDelay,
+      () => unawaited(_fireCustomAlarm(occ.alarm, occ.at)),
+    );
+  }
+
+  Future<void> _fireCustomAlarm(BandAlarm alarm, DateTime targetAt) async {
+    final targetEpoch = targetAt.millisecondsSinceEpoch ~/ 1000;
+    final now = DateTime.now();
+    final fallbackAt =
+        targetAt.add(const Duration(seconds: kCustomAlarmFallbackOffsetSec));
+    if (_disposed ||
+        !isConnected ||
+        _firedCustomAlarmEpoch == targetEpoch ||
+        now.isAfter(fallbackAt)) {
+      return;
+    }
+    final stillEnabled =
+        _bandAlarms.any((a) => a.id == alarm.id && a.enabled);
+    if (!stillEnabled) return;
+    _firedCustomAlarmEpoch = targetEpoch;
+
+    // Cancel the strap's +45s fallback first so the band doesn't buzz twice.
+    try {
+      await engine.disableAlarm();
+    } catch (_) {}
+    if (_disposed || !isConnected) return;
+
+    stopBuzzLoop();
+    final stepType = _vibrationStepTypeFor(alarm.vibration);
+    bool delivered = false;
+    if (alarm.vibrationLoop) {
+      unawaited(startBuzzLoop(
+        steps: [VibrationStep(stepType)],
+        interval: const Duration(milliseconds: 1200),
+        timeout: const Duration(seconds: 90),
+      ));
+      delivered = true;
+    } else {
+      delivered = await engine.playVibrationSequence(
+        _alarmVibrationSteps(alarm.vibration, alarm.vibrationRepeatCount),
+      );
+    }
+
+    final trimmedLabel = alarm.label.trim();
+    vibrationLog.record(
+      source: VibrationSource.alarm,
+      title: trimmedLabel.isNotEmpty ? 'Sveglia · $trimmedLabel' : 'Sveglia',
+      detail: 'Vibrazione personalizzata',
+      patternLabel: alarm.vibrationSummary,
+      delivered: delivered,
+    );
+
+    _alarmFiredAt = now;
+    final wallTs = now.millisecondsSinceEpoch ~/ 1000;
+    unawaited(SharedPreferences.getInstance()
+        .then((p) => p.setInt('alarm_fired_at', wallTs))
+        .catchError((Object e) {
+      _log('[alarm] persisting the fire time failed: $e');
+      return false;
+    }));
+    await _clearArmedAlarmState();
+    notifyListeners();
+    unawaited(_armNextAlarmOccurrence(
+      firedEpoch: targetEpoch + kCustomAlarmFallbackOffsetSec,
+    ));
   }
 
   /// Create or update a phone-clock-style [BandAlarm] and immediately arm the
@@ -5616,6 +5805,7 @@ class AppState extends ChangeNotifier {
     await saveBandAlarms(prefs, _bandAlarms);
     await prefs.remove('alarm_schedule_cleared');
     notifyListeners();
+    _scheduleCustomAlarmTimer();
     unawaited(_ensureRemindersScheduled());
     if (!isConnected) return false;
     return _armNextAlarmOccurrence();
@@ -5644,6 +5834,7 @@ class AppState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await saveBandAlarms(prefs, _bandAlarms);
     notifyListeners();
+    _scheduleCustomAlarmTimer();
     unawaited(_ensureRemindersScheduled());
     if (!isConnected) return false;
     return _armNextAlarmOccurrence();
@@ -5845,6 +6036,8 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       _log('[alarm] weekly-schedule arm failed: $e');
       return false;
+    } finally {
+      if (!_disposed) _scheduleCustomAlarmTimer();
     }
   }
 
@@ -6091,7 +6284,49 @@ class AppState extends ChangeNotifier {
         _log('[smart-wake] early buzz dropped: the alarm changed underneath.');
         return;
       }
-      await engine.runAlarm();
+      final smartAlarm = _bandAlarmsLoaded
+          ? armedSmartWakeBandAlarm(epoch: epoch, alarms: _bandAlarms)
+          : null;
+      if (smartAlarm != null && smartAlarm.vibration.isCustom) {
+        stopBuzzLoop();
+        final stepType = _vibrationStepTypeFor(smartAlarm.vibration);
+        if (smartAlarm.vibrationLoop) {
+          unawaited(startBuzzLoop(
+            steps: [VibrationStep(stepType)],
+            interval: const Duration(milliseconds: 1200),
+            timeout: const Duration(seconds: 90),
+          ));
+          vibrationLog.record(
+            source: VibrationSource.smartWake,
+            title: 'Sveglia smart',
+            detail: 'Sonno leggero nella finestra',
+            patternLabel: smartAlarm.vibrationSummary,
+            delivered: true,
+          );
+        } else {
+          final buzzed = await engine.playVibrationSequence(
+            _alarmVibrationSteps(
+              smartAlarm.vibration,
+              smartAlarm.vibrationRepeatCount,
+            ),
+          );
+          vibrationLog.record(
+            source: VibrationSource.smartWake,
+            title: 'Sveglia smart',
+            detail: 'Sonno leggero nella finestra',
+            patternLabel: smartAlarm.vibrationSummary,
+            delivered: buzzed,
+          );
+        }
+      } else {
+        final buzzed = await engine.runAlarm();
+        vibrationLog.record(
+          source: VibrationSource.smartWake,
+          title: 'Sveglia smart',
+          detail: 'Sonno leggero nella finestra',
+          delivered: buzzed,
+        );
+      }
       _log('[smart-wake] light sleep detected inside the window — early buzz.');
     } catch (e) {
       _log('[smart-wake] check failed (fallback alarm is unaffected): $e');
@@ -6418,11 +6653,58 @@ class AppState extends ChangeNotifier {
     if (!await engine.runAlarm()) {
       throw Exception('The band did not get the buzz command — try again');
     }
+    vibrationLog.record(
+      source: VibrationSource.test,
+      title: 'Test sveglia',
+      detail: 'Prova manuale',
+    );
+  }
+
+  /// Preview a specific per-alarm vibration pattern (or loop) on the strap.
+  Future<void> testAlarmVibration({
+    required AlarmVibrationType vibration,
+    int repeatCount = 3,
+    bool loop = false,
+  }) async {
+    if (!isConnected) throw Exception('Connect to your strap first');
+    stopBuzzLoop();
+    if (!vibration.isCustom) {
+      await testAlarmBuzz();
+      return;
+    }
+    final stepType = _vibrationStepTypeFor(vibration);
+    bool delivered = false;
+    if (loop) {
+      unawaited(startBuzzLoop(
+        steps: [VibrationStep(stepType)],
+        interval: const Duration(milliseconds: 1200),
+        timeout: const Duration(seconds: 90),
+      ));
+      delivered = true;
+    } else {
+      delivered = await engine.playVibrationSequence(
+        _alarmVibrationSteps(vibration, repeatCount),
+      );
+    }
+    vibrationLog.record(
+      source: VibrationSource.test,
+      title: 'Test sveglia',
+      detail: 'Prova manuale',
+      patternLabel: loop ? '${vibration.label} · Loop' : vibration.label,
+      delivered: delivered,
+    );
   }
 
   Future<void> testBuzzPattern(int pattern) async {
     if (!isConnected) throw Exception('Connect to your strap first');
-    await engine.buzzPattern(pattern);
+    final ok = await engine.buzzPatternDelivered(pattern);
+    if (ok) {
+      vibrationLog.record(
+        source: VibrationSource.test,
+        title: 'Test vibrazione',
+        detail: 'Pattern #$pattern',
+      );
+    }
   }
 
   /// Pulse the strap so it can be heard/felt during a find-my-strap hunt.
@@ -6431,7 +6713,13 @@ class AppState extends ChangeNotifier {
   Future<void> buzzBand() async {
     if (!isConnected) return;
     try {
-      await engine.buzz();
+      final ok = await engine.buzzDelivered();
+      vibrationLog.record(
+        source: VibrationSource.findBand,
+        title: 'Trova cinturino',
+        detail: 'Ricerca manuale',
+        delivered: ok,
+      );
     } catch (_) {
       // Best-effort by design: the next tick will try again.
     }
@@ -6471,21 +6759,45 @@ class AppState extends ChangeNotifier {
 
   Future<bool> playCustomVibration(CustomVibration vibration) async {
     if (!isConnected) return false;
-    return engine.playVibrationSequence(vibration.steps);
+    final ok = await engine.playVibrationSequence(vibration.steps);
+    if (ok) {
+      vibrationLog.record(
+        source: VibrationSource.other,
+        title: 'Vibrazione personalizzata',
+        detail: vibration.name,
+      );
+    }
+    return ok;
   }
 
-  Future<bool> playCustomVibrationByName(String name) async {
+  Future<bool> playCustomVibrationByName(String name, {bool log = true}) async {
     if (!isConnected) return false;
     final preset = CustomVibration.resolvePreset(name);
     if (preset != null) {
-      return engine.playVibrationSequence(preset);
+      final ok = await engine.playVibrationSequence(preset);
+      if (ok && log) {
+        vibrationLog.record(
+          source: VibrationSource.other,
+          title: 'Vibrazione personalizzata',
+          detail: name,
+        );
+      }
+      return ok;
     }
     final match = customVibrations.cast<CustomVibration?>().firstWhere(
       (v) => v?.name.trim().toLowerCase() == name.trim().toLowerCase(),
       orElse: () => null,
     );
     if (match != null) {
-      return engine.playVibrationSequence(match.steps);
+      final ok = await engine.playVibrationSequence(match.steps);
+      if (ok && log) {
+        vibrationLog.record(
+          source: VibrationSource.other,
+          title: 'Vibrazione personalizzata',
+          detail: match.name,
+        );
+      }
+      return ok;
     }
     return false;
   }
@@ -6602,6 +6914,8 @@ class AppState extends ChangeNotifier {
       ]);
       await saveBandAlarms(prefs, _bandAlarms);
     }
+    _firedCustomAlarmEpoch = null;
+    _scheduleCustomAlarmTimer();
     notifyListeners();
     // Nothing is scheduled now, so the 7pm "no alarm set for tonight" check
     // armed earlier today must go too.
@@ -6662,6 +6976,12 @@ class AppState extends ChangeNotifier {
       case AlarmEffect.fired:
         _log('[alarm] strap FIRED — EXECUTED (event $id) received.');
         _alarmFiredAt = DateTime.fromMillisecondsSinceEpoch(wallTs * 1000);
+        vibrationLog.record(
+          source: VibrationSource.alarm,
+          title: 'Sveglia',
+          detail: 'Scattata sul cinturino',
+          timestampMs: wallTs * 1000,
+        );
         unawaited(SharedPreferences.getInstance()
             .then((p) => p.setInt('alarm_fired_at', wallTs))
             .catchError((Object e) {

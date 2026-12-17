@@ -69,24 +69,37 @@ class _BootSplashState extends State<BootSplash> {
   }
 }
 
+/// Branded cold-start and initial-load view: the Poohw mark, wordmark, and a
+/// quiet spinner on the page background, with no alarm or navigation chrome.
+Widget poohwLoadingView(BuildContext c) {
+  final p = P.of(c);
+  // Material, not ColoredBox: BootSplash sits at MaterialApp.home above every
+  // route, so its own text has no Material ancestor to inherit from and debug
+  // builds painted the missing-Material underline right across the wordmark.
+  return Material(
+    color: p.bg,
+    child: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(LucideIcons.activity, size: 44, color: p.on(C.crimson)),
+          const SizedBox(height: S.x4),
+          Text('Poohw', style: F.t2.copyWith(color: p.ink)),
+          const SizedBox(height: S.x5),
+          SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2, color: p.ink3),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class _Cover extends StatelessWidget {
   const _Cover();
 
   @override
-  Widget build(BuildContext c) {
-    final p = P.of(c);
-    // Material, not ColoredBox: the cover sits at MaterialApp.home, above every
-    // route, so its own text has no Material ancestor to inherit from and debug
-    // builds painted the missing-Material underline right across the wordmark.
-    return Material(
-      color: p.bg,
-      child: Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(LucideIcons.activity, size: 44, color: p.on(C.crimson)),
-          const SizedBox(height: S.x4),
-          Text('Poohw', style: F.t2.copyWith(color: p.ink)),
-        ]),
-      ),
-    );
-  }
+  Widget build(BuildContext c) => poohwLoadingView(c);
 }

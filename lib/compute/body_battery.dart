@@ -6,6 +6,8 @@
 // [computeBodyBattery] returns an empty reading rather than fabricating a
 // number.
 
+import 'dart:math' as math;
+
 /// Where the morning starting charge came from.
 enum BodyBatteryBasis {
   /// Anchored on the day's Recovery (readiness 0..100) score.
@@ -79,6 +81,9 @@ class BodyBatteryReading {
   /// target rather than the neutral fallback.
   final bool strainTargetPersonalized;
 
+  /// Baevsky Stress Index derived daily stress score (0..100), if available.
+  final double? stressScore;
+
   /// Total daytime nap minutes credited into [napRecovery].
   final int napMin;
 
@@ -110,6 +115,7 @@ class BodyBatteryReading {
     this.preSleepStrain = 0.0,
     this.strainTargetValue = kDefaultStrainTarget,
     this.strainTargetPersonalized = false,
+    this.stressScore,
     this.napMin = 0,
     this.isPastDay = false,
     this.isCarryOver = false,
@@ -132,6 +138,7 @@ class BodyBatteryReading {
         preSleepStrain = 0.0,
         strainTargetValue = kDefaultStrainTarget,
         strainTargetPersonalized = false,
+        stressScore = null,
         napMin = 0,
         isCarryOver = false,
         carryOverDay = null;
@@ -173,6 +180,18 @@ const double kMaxAwakeHours = 18.0;
 /// Extended waking-hour ceiling when still awake past midnight before sleep.
 const double kMaxCarryOverAwakeHours = 22.0;
 
+/// Banister net-TRIMP curvature matching `openstrap_analytics` (`strainCurvature`).
+const double kStrainCurvature = 15.0;
+
+/// Converts a `0..21` logarithmic strain score back into its normalized
+/// `[0..1]` Banister net-TRIMP fraction.
+double strainToNetTrimpFraction(double strain) {
+  if (!strain.isFinite || strain <= 0) return 0.0;
+  final s = strain.clamp(0.0, 21.0);
+  return ((math.pow(kStrainCurvature, s / 21.0).toDouble()) - 1.0) /
+      (kStrainCurvature - 1.0);
+}
+
 /// Immutable snapshot of yesterday's inputs used only when today has no sleep
 /// or readiness yet (e.g. still awake past midnight before going to bed).
 class BodyBatteryCarryOver {
@@ -181,6 +200,7 @@ class BodyBatteryCarryOver {
   final double? sleepMin;
   final double? sleepNeedMin;
   final double? strain;
+  final double? stressScore;
   final int? wakeTs;
   final int napMin;
 
@@ -190,6 +210,7 @@ class BodyBatteryCarryOver {
     this.sleepMin,
     this.sleepNeedMin,
     this.strain,
+    this.stressScore,
     this.wakeTs,
     this.napMin = 0,
   });
@@ -281,6 +302,7 @@ BodyBatteryReading computeBodyBattery({
   double? strain,
   double preSleepStrain = 0.0,
   double? strainTarget,
+  double? stressScore,
   int napMin = 0,
   int? wakeTs,
   DateTime? now,
@@ -310,6 +332,7 @@ BodyBatteryReading computeBodyBattery({
       strain: combinedStrain > 0 ? combinedStrain : null,
       preSleepStrain: 0.0,
       strainTarget: strainTarget,
+      stressScore: carryOver.stressScore ?? stressScore,
       napMin: carryOver.napMin + (napMin > 0 ? napMin : 0),
       wakeTs: carryOver.wakeTs,
       now: now,
@@ -326,6 +349,7 @@ BodyBatteryReading computeBodyBattery({
     strain: strain,
     preSleepStrain: preSleepStrain,
     strainTarget: strainTarget,
+    stressScore: stressScore,
     napMin: napMin,
     wakeTs: wakeTs,
     now: now,
@@ -335,6 +359,30 @@ BodyBatteryReading computeBodyBattery({
   );
 }
 
+/// Maps OpenStrap's 50-centered Recovery score (26 = 5th pct, 50 = median,
+/// 61 = 75th pct) onto a realistic 22..100 morning reserve component.
+double _recoveryToCharge(double clampedReadiness) =>
+    (22.0 + 0.90 * clampedReadiness).clamp(22.0, 100.0);
+
+/// Maps sleep duration relative to sleep need onto a 15..99 morning recharge
+/// component.
+double _sleepToCharge(double sleepMin, double needMin) {
+  final ratio = (sleepMin / needMin).clamp(0.0, 1.05);
+  return (15.0 + 80.0 * ratio).clamp(15.0, 99.0);
+}
+
+/// Soft asymptotic floor below 25 so a single low-recovery day does not slam
+/// linearly into the hard floor (5) by midday — 5 is reserved for genuine
+/// extreme exhaustion.
+double _applySoftFloor(double raw) {
+  if (raw >= 25.0) {
+    return raw.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
+  }
+  final below = 25.0 - raw;
+  return (kMinBodyBattery + 20.0 * math.exp(-below / 20.0))
+      .clamp(kMinBodyBattery.toDouble(), 25.0);
+}
+
 BodyBatteryReading _computeCore({
   required double? readiness,
   required double? sleepMin,
@@ -342,6 +390,7 @@ BodyBatteryReading _computeCore({
   required double? strain,
   required double preSleepStrain,
   required double? strainTarget,
+  required double? stressScore,
   required int napMin,
   required int? wakeTs,
   required DateTime? now,
@@ -364,13 +413,22 @@ BodyBatteryReading _computeCore({
   if (hasReadiness) {
     basis = BodyBatteryBasis.recovery;
     clampedReadiness = readiness.clamp(0.0, 100.0);
-    // Maps Recovery 0..100 → morning charge 20..100 so a poor night still
-    // starts with a realistic baseline reserve while 100% recovery hits 100.
-    morningCharge = (20.0 + 0.80 * clampedReadiness).round().clamp(20, 100);
-    effectiveNeed =
-        (sleepNeedMin != null && sleepNeedMin.isFinite && sleepNeedMin > 0)
-            ? sleepNeedMin
-            : null;
+    final recCharge = _recoveryToCharge(clampedReadiness);
+    if (hasSleep) {
+      effectiveNeed =
+          (sleepNeedMin != null && sleepNeedMin.isFinite && sleepNeedMin > 0)
+              ? sleepNeedMin
+              : kDefaultSleepNeedMin;
+      final slpCharge = _sleepToCharge(sleepMin, effectiveNeed);
+      morningCharge =
+          (0.55 * recCharge + 0.45 * slpCharge).round().clamp(25, 100);
+    } else {
+      effectiveNeed =
+          (sleepNeedMin != null && sleepNeedMin.isFinite && sleepNeedMin > 0)
+              ? sleepNeedMin
+              : null;
+      morningCharge = recCharge.round().clamp(22, 100);
+    }
   } else {
     basis = BodyBatteryBasis.sleepEstimate;
     clampedReadiness = null;
@@ -378,9 +436,8 @@ BodyBatteryReading _computeCore({
         (sleepNeedMin != null && sleepNeedMin.isFinite && sleepNeedMin > 0)
             ? sleepNeedMin
             : kDefaultSleepNeedMin;
-    final ratio = (sleepMin! / effectiveNeed).clamp(0.0, 1.05);
-    // Capped at 95 when estimated from sleep alone (without HRV/RHR recovery).
-    morningCharge = (20.0 + 75.0 * ratio).round().clamp(20, 95);
+    morningCharge =
+        _sleepToCharge(sleepMin!, effectiveNeed).round().clamp(20, 95);
   }
 
   final personalizedTarget =
@@ -398,16 +455,27 @@ BodyBatteryReading _computeCore({
   final effectivePreSleep = clampedTotalStrain != null
       ? clampedPreSleep.clamp(0.0, clampedTotalStrain)
       : 0.0;
-  final clampedStrain = clampedTotalStrain == null
+  final totalU = clampedTotalStrain == null
+      ? 0.0
+      : strainToNetTrimpFraction(clampedTotalStrain);
+  final preU = strainToNetTrimpFraction(effectivePreSleep);
+  final postWakeU = (totalU - preU).clamp(0.0, 1.0);
+  final targetU = strainToNetTrimpFraction(effectiveTarget).clamp(0.05, 1.0);
+  final double? postWakeStrain = clampedTotalStrain == null
       ? null
-      : (clampedTotalStrain - effectivePreSleep).clamp(0.0, 21.0);
+      : (postWakeU <= 0
+          ? 0.0
+          : (21.0 *
+                  math.log(1.0 + postWakeU * (kStrainCurvature - 1.0)) /
+                  math.log(kStrainCurvature))
+              .clamp(0.0, 21.0));
   final double strainDrain;
-  if (clampedStrain == null || clampedStrain <= 0) {
+  if (postWakeU <= 0) {
     strainDrain = 0.0;
   } else {
-    final norm = (clampedStrain / effectiveTarget).clamp(0.0, 1.6);
-    final rawDrain = norm <= 1.0 ? 45.0 * norm : 45.0 + 25.0 * (norm - 1.0);
-    strainDrain = rawDrain.clamp(0.0, 65.0);
+    final norm = (postWakeU / targetU).clamp(0.0, 2.0);
+    final rawDrain = norm <= 1.0 ? 42.0 * norm : 42.0 + 26.0 * (norm - 1.0);
+    strainDrain = rawDrain.clamp(0.0, 68.0);
   }
 
   final double hoursAwake;
@@ -429,13 +497,30 @@ BodyBatteryReading _computeCore({
     hoursAwake = elapsedHours.clamp(0.0, ceiling);
   }
 
-  final awakeDrain = hoursAwake * kAwakeDrainPerHour;
+  final double? clampedStress;
+  final double stressFactor;
+  if (stressScore == null || !stressScore.isFinite) {
+    clampedStress = null;
+    stressFactor = 1.0;
+  } else {
+    final s = stressScore.clamp(0.0, 100.0);
+    clampedStress = s;
+    if (s <= 35.0) {
+      stressFactor = 0.85;
+    } else if (s <= 65.0) {
+      stressFactor = 0.85 + 0.30 * ((s - 35.0) / 30.0);
+    } else {
+      stressFactor = 1.15 + 0.10 * ((s - 65.0) / 35.0);
+    }
+  }
+  final awakeDrain = hoursAwake * kAwakeDrainPerHour * stressFactor;
   final safeNapMin = napMin > 0 ? napMin : 0;
   final napRecovery =
       (safeNapMin * kNapRecoveryPerMin).clamp(0.0, kMaxNapRecovery);
 
   final rawScore = morningCharge - strainDrain - awakeDrain + napRecovery;
-  final score = rawScore.round().clamp(kMinBodyBattery, kMaxBodyBattery);
+  final score =
+      _applySoftFloor(rawScore).round().clamp(kMinBodyBattery, kMaxBodyBattery);
 
   final BodyBatteryZone zone;
   if (score >= 65) {
@@ -458,10 +543,11 @@ BodyBatteryReading _computeCore({
     readinessValue: clampedReadiness,
     sleepMin: hasSleep ? sleepMin : null,
     sleepNeedMin: effectiveNeed,
-    strainValue: clampedStrain,
+    strainValue: postWakeStrain,
     preSleepStrain: effectivePreSleep,
     strainTargetValue: effectiveTarget,
     strainTargetPersonalized: personalizedTarget,
+    stressScore: clampedStress,
     napMin: safeNapMin,
     isPastDay: isPastDay,
     isCarryOver: isCarryOver,
@@ -593,6 +679,48 @@ Map<int, int> parseZoneTimelineByMinute(
   return out;
 }
 
+/// Parses `getDayStress(day)['daytime_hrv']` (`{timeline: [{t, rmssd}]}` or a
+/// raw `List` of `{t, rmssd}`) into a per-minute RMSSD map (`0..1439`) clipped
+/// to `[dayStartSec, dayEndSec)`. Each valid reading covers its 10-minute bin
+/// (`minute - 5 .. minute + 4`, clamped to `0..1439`).
+Map<int, double> parseDaytimeHrvByMinute(
+  dynamic rawDaytimeHrv, {
+  required int dayStartSec,
+  required int dayEndSec,
+}) {
+  if (rawDaytimeHrv == null || dayEndSec <= dayStartSec) return const {};
+  final Object? rawList;
+  if (rawDaytimeHrv is List) {
+    rawList = rawDaytimeHrv;
+  } else if (rawDaytimeHrv is Map) {
+    rawList = rawDaytimeHrv['timeline'];
+  } else {
+    return const {};
+  }
+  if (rawList is! List || rawList.isEmpty) return const {};
+
+  final out = <int, double>{};
+  for (final item in rawList) {
+    if (item is! Map) continue;
+    final rawT = item['t'];
+    final rawRmssd = item['rmssd'];
+    if (rawT is! num || rawRmssd is! num) continue;
+    final rmssd = rawRmssd.toDouble();
+    if (!rmssd.isFinite || rmssd <= 0) continue;
+    final tNum = rawT.toDouble();
+    if (!tNum.isFinite) continue;
+    final ts = tNum > 1e12 ? (tNum ~/ 1000) : tNum.toInt();
+    if (ts < dayStartSec || ts >= dayEndSec) continue;
+    final minute = ((ts - dayStartSec) ~/ 60).clamp(0, 1439);
+    final startM = (minute - 5).clamp(0, 1439);
+    final endM = (minute + 4).clamp(0, 1439);
+    for (var m = startM; m <= endM; m++) {
+      out[m] = rmssd;
+    }
+  }
+  return out;
+}
+
 double _sleepMinuteScore({
   required BatterySleepStage? stage,
   required int? bpm,
@@ -633,26 +761,85 @@ double _sleepMinuteScore({
   return rate;
 }
 
-double _basalAwakeWeight({required int? bpm, required double rhr}) {
-  if (bpm == null) return 0.90;
-  final delta = bpm - rhr;
-  if (delta <= 8) return 0.35; // genuine quiet rest / sofa
-  if (delta <= 16) return 0.85; // normal light sitting/standing
-  if (delta <= 26) return 1.45; // active moving / mild physiological stress
-  return (1.45 + (delta - 26) / 18.0).clamp(1.45, 2.80);
+double _basalAwakeWeight({
+  required int? bpm,
+  required double rhr,
+  double? rmssd,
+  double? nocturnalRmssd,
+}) {
+  var w = 0.90;
+  if (bpm != null) {
+    final delta = bpm - rhr;
+    if (delta <= 8) {
+      w = 0.35; // genuine quiet rest / sofa
+    } else if (delta <= 16) {
+      w = 0.85; // normal light sitting/standing
+    } else if (delta <= 26) {
+      w = 1.45; // active moving / mild physiological stress
+    } else {
+      w = (1.45 + (delta - 26) / 18.0).clamp(1.45, 2.80);
+    }
+  }
+  if (rmssd != null &&
+      rmssd.isFinite &&
+      rmssd > 0 &&
+      nocturnalRmssd != null &&
+      nocturnalRmssd.isFinite &&
+      nocturnalRmssd > 0) {
+    final ratio = rmssd / nocturnalRmssd;
+    final double hrvMult;
+    if (ratio >= 0.90) {
+      hrvMult = 0.65;
+    } else if (ratio <= 0.55) {
+      hrvMult = 1.45;
+    } else {
+      final t = (ratio - 0.55) / (0.90 - 0.55);
+      hrvMult = 1.45 + (0.65 - 1.45) * t;
+    }
+    w *= hrvMult;
+  }
+  return w;
+}
+
+({double weight, int calmStreak}) _stepWakingBasal({
+  required int? bpm,
+  required double rhr,
+  required double? rmssd,
+  required double? nocturnalRmssd,
+  required int? zone,
+  required bool isWorkout,
+  required int prevCalmStreak,
+}) {
+  final isCalm = !isWorkout &&
+      (zone ?? 0) == 0 &&
+      bpm != null &&
+      bpm <= rhr + 6 &&
+      (rmssd == null ||
+          nocturnalRmssd == null ||
+          nocturnalRmssd <= 0 ||
+          rmssd >= nocturnalRmssd * 0.85);
+  final calmStreak = isCalm ? prevCalmStreak + 1 : 0;
+  var bw = _basalAwakeWeight(
+    bpm: bpm,
+    rhr: rhr,
+    rmssd: rmssd,
+    nocturnalRmssd: nocturnalRmssd,
+  );
+  if (calmStreak >= 20) bw *= 0.20;
+  return (weight: bw, calmStreak: calmStreak);
 }
 
 double _effortStrainWeight({
-  required double deltaStrain,
+  required double deltaTrimpU,
   required int? zone,
   required int? bpm,
   required double rhr,
   required bool isWorkout,
 }) {
   var w = 0.0;
-  // Direct measured Banister strain increment at this exact minute.
-  if (deltaStrain > 0) {
-    w += deltaStrain * 25.0;
+  // Direct measured Banister net-TRIMP increment at this exact minute.
+  if (deltaTrimpU > 0) {
+    w += deltaTrimpU * 140.0;
   }
   // Real HR zone expenditure (Z1..Z5).
   const zoneWeights = [0.0, 1.2, 2.8, 5.0, 7.8, 11.0];
@@ -693,6 +880,8 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
   Map<int, BatterySleepStage> sleepStageByMinute = const {},
   Map<int, double> strainByMinute = const {},
   Map<int, int> zoneByMinute = const {},
+  Map<int, double> daytimeHrvByMinute = const {},
+  double? nocturnalRmssd,
   int? maxMinute,
 }) {
   if (reading.isEmpty) return const [];
@@ -700,15 +889,20 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
   final morning = reading.morningCharge!.toDouble();
   final finalScore = reading.score!;
 
-  // Precompute per-minute positive strain increments from the cumulative curve.
-  final deltaStrainByMin = List<double>.filled(endMin + 1, 0.0);
+  // Precompute per-minute positive Banister net-TRIMP increments from the
+  // cumulative 0..21 strain curve.
+  final deltaTrimpUByMin = List<double>.filled(endMin + 1, 0.0);
   if (strainByMinute.isNotEmpty) {
     double? lastS;
     for (var m = 0; m <= endMin; m++) {
       final s = strainByMinute[m];
       if (s != null) {
         if (lastS != null && s > lastS) {
-          deltaStrainByMin[m] = (s - lastS).clamp(0.0, 5.0);
+          final deltaU = math.max(
+            0.0,
+            strainToNetTrimpFraction(s) - strainToNetTrimpFraction(lastS),
+          );
+          deltaTrimpUByMin[m] = deltaU.clamp(0.0, 1.0);
         }
         lastS = s;
       }
@@ -749,26 +943,49 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
         ? (finalScore + (endMin / 60.0) * 2.2)
             .clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble())
         : morning;
-    final totalDrop = (startVal - finalScore).clamp(0.0, 95.0);
+    final rawTarget = reading.isCarryOver
+        ? finalScore.toDouble()
+        : (morning -
+            reading.strainDrain -
+            reading.awakeDrain +
+            reading.napRecovery);
+    final totalDrop = (startVal - rawTarget).clamp(0.0, 200.0);
     final weights = List<double>.filled(endMin + 1, 0.0);
     var wSum = 0.0;
+    var calmStreak = 0;
     for (var m = 1; m <= endMin; m++) {
-      final w = _basalAwakeWeight(bpm: hrByMinute[m], rhr: rhr) +
+      final bpm = hrByMinute[m];
+      final zone = zoneByMinute[m];
+      final workout = inWorkout(m);
+      final basal = _stepWakingBasal(
+        bpm: bpm,
+        rhr: rhr,
+        rmssd: daytimeHrvByMinute[m],
+        nocturnalRmssd: nocturnalRmssd,
+        zone: zone,
+        isWorkout: workout,
+        prevCalmStreak: calmStreak,
+      );
+      calmStreak = basal.calmStreak;
+      final w = basal.weight +
           _effortStrainWeight(
-            deltaStrain: deltaStrainByMin[m],
-            zone: zoneByMinute[m],
-            bpm: hrByMinute[m],
+            deltaTrimpU: deltaTrimpUByMin[m],
+            zone: zone,
+            bpm: bpm,
             rhr: rhr,
-            isWorkout: inWorkout(m),
+            isWorkout: workout,
           );
       weights[m] = w;
       wSum += w;
     }
     var cur = startVal;
-    values[0] = cur;
+    values[0] = reading.isCarryOver ? cur : _applySoftFloor(cur);
     for (var m = 1; m <= endMin; m++) {
       if (wSum > 0) cur -= totalDrop * (weights[m] / wSum);
-      values[m] = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
+      if (cur > kMaxBodyBattery) cur = kMaxBodyBattery.toDouble();
+      values[m] = reading.isCarryOver
+          ? cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble())
+          : _applySoftFloor(cur);
     }
   } else {
     final sStart = mainSleepStart!;
@@ -782,44 +999,64 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
         (morning - 46.0).clamp(12.0, (morning - 10.0).clamp(12.0, 58.0));
     final preSleepStart =
         (preSleepEnd + preDropEstimate).clamp(preSleepEnd, 85.0);
+    final effectivePreSleepEnd = _applySoftFloor(preSleepEnd);
 
     if (sStart > 0) {
       final preW = List<double>.filled(sStart, 0.0);
       var preSum = 0.0;
+      var calmStreak = 0;
       for (var m = 0; m < sStart; m++) {
-        final w = _basalAwakeWeight(bpm: hrByMinute[m], rhr: rhr) +
+        final bpm = hrByMinute[m];
+        final zone = zoneByMinute[m];
+        final workout = inWorkout(m);
+        final basal = _stepWakingBasal(
+          bpm: bpm,
+          rhr: rhr,
+          rmssd: daytimeHrvByMinute[m],
+          nocturnalRmssd: nocturnalRmssd,
+          zone: zone,
+          isWorkout: workout,
+          prevCalmStreak: calmStreak,
+        );
+        calmStreak = basal.calmStreak;
+        final w = basal.weight +
             _effortStrainWeight(
-              deltaStrain: deltaStrainByMin[m],
-              zone: zoneByMinute[m],
-              bpm: hrByMinute[m],
+              deltaTrimpU: deltaTrimpUByMin[m],
+              zone: zone,
+              bpm: bpm,
               rhr: rhr,
-              isWorkout: inWorkout(m),
+              isWorkout: workout,
             );
         preW[m] = w;
         preSum += w;
       }
       var cur = preSleepStart;
-      values[0] = cur;
+      values[0] = _applySoftFloor(cur);
       for (var m = 1; m < sStart; m++) {
         if (preSum > 0) cur -= preDropEstimate * (preW[m] / preSum);
-        values[m] = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
+        if (cur > kMaxBodyBattery) cur = kMaxBodyBattery.toDouble();
+        values[m] = _applySoftFloor(cur);
       }
     }
 
     // 2. Overnight sleep recharge (sStart -> sEnd), driven by real sleep stages
-    //    (Deep / REM / Light / Awake) + nocturnal HR vs resting HR.
+    //    (Deep / REM / Light / Awake) + nocturnal HR vs resting HR, modulated by
+    //    Borbély (1982) Process S exponential dissipation (τ_d = 4.2 h).
     final sleepLen = (sEnd - sStart).clamp(1, 1440);
     final rawSteps = List<double>.filled(sleepLen, 0.0);
     var posSum = 0.0;
     var negSum = 0.0;
     for (var i = 0; i < sleepLen; i++) {
       final m = sStart + i + 1;
-      final score = _sleepMinuteScore(
+      var score = _sleepMinuteScore(
         stage: sleepStageByMinute[m] ?? sleepStageByMinute[m - 1],
         bpm: hrByMinute[m],
         rhr: rhr,
         progress: i / sleepLen,
       );
+      if (score > 0) {
+        score *= math.exp(-((m - sStart) / 60.0) / 4.2);
+      }
       rawSteps[i] = score;
       if (score >= 0) {
         posSum += score;
@@ -828,14 +1065,14 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
       }
     }
 
-    final netTargetGain = (morning - preSleepEnd).clamp(0.0, 95.0);
+    final netTargetGain = (morning - effectivePreSleepEnd).clamp(0.0, 95.0);
     // Awake dips subtract a modest realistic amount (at most 18% of total gain)
     // and positive sleep stages scale so net gain lands right on `morning` at sEnd.
     final awakeDropBudget =
         (negSum * 0.14).clamp(0.0, netTargetGain * 0.18);
     final grossPosGain = netTargetGain + awakeDropBudget;
 
-    var cur = preSleepEnd;
+    var cur = effectivePreSleepEnd;
     values[sStart] = cur;
     for (var i = 0; i < sleepLen; i++) {
       final step = rawSteps[i];
@@ -860,25 +1097,38 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
     var effortSum = 0.0;
     var napSum = 0.0;
 
+    var calmStreak = 0;
     for (var m = sEnd + 1; m <= endMin; m++) {
       final bpm = hrByMinute[m];
       if (inNap(m)) {
+        calmStreak = 0;
         // Deeper HR relaxation during a nap recovers faster.
         final nw = (bpm != null && bpm <= rhr + 4) ? 1.25 : 0.90;
         napWeights[m] = nw;
         napSum += nw;
       } else {
-        final bw = _basalAwakeWeight(bpm: bpm, rhr: rhr);
-        final ew = _effortStrainWeight(
-          deltaStrain: deltaStrainByMin[m],
-          zone: zoneByMinute[m],
+        final zone = zoneByMinute[m];
+        final workout = inWorkout(m);
+        final basal = _stepWakingBasal(
           bpm: bpm,
           rhr: rhr,
-          isWorkout: inWorkout(m),
+          rmssd: daytimeHrvByMinute[m],
+          nocturnalRmssd: nocturnalRmssd,
+          zone: zone,
+          isWorkout: workout,
+          prevCalmStreak: calmStreak,
         );
-        basalWeights[m] = bw;
+        calmStreak = basal.calmStreak;
+        final ew = _effortStrainWeight(
+          deltaTrimpU: deltaTrimpUByMin[m],
+          zone: zone,
+          bpm: bpm,
+          rhr: rhr,
+          isWorkout: workout,
+        );
+        basalWeights[m] = basal.weight;
         effortWeights[m] = ew;
-        basalSum += bw;
+        basalSum += basal.weight;
         effortSum += ew;
       }
     }
@@ -906,8 +1156,8 @@ List<MinuteBatteryPoint> computeBodyBatteryCurve({
           }
         }
       }
-      cur = cur.clamp(kMinBodyBattery.toDouble(), kMaxBodyBattery.toDouble());
-      values[m] = cur;
+      if (cur > kMaxBodyBattery) cur = kMaxBodyBattery.toDouble();
+      values[m] = _applySoftFloor(cur);
     }
   }
 

@@ -48,6 +48,14 @@ class SleepProfilePolicy {
   /// Cap on tracked day_ids so the `baselines` row cannot grow unbounded.
   static const int maxFoldedDays = 400;
 
+  /// Whole-night median HR elevation (bpm) above the rolling profile median at
+  /// which blending `hrSleepMedian` / `hrArousal` toward history is suppressed.
+  static const double maxNightHrElevationBpm = 3.5;
+
+  /// Opening-3h median HR elevation (bpm) above the rolling profile median at
+  /// which blending `hrSleepMedian` / `hrArousal` toward history is suppressed.
+  static const double maxOpeningHrElevationBpm = 5.0;
+
   const SleepProfilePolicy._();
 
   /// Day_ids already folded into [payloadJson]. Empty for absent, corrupt, or
@@ -82,12 +90,16 @@ class SleepProfilePolicy {
   /// Overrides (manual / user-confirmed windows) never fold: the window is
   /// asserted by the human, so its baselines are not evidence about the
   /// sleeper's typical autonomic signature.
+  /// Atypical elevated-HR nights (e.g. illness, heavy stress, alcohol) are also
+  /// excluded from folding so they do not drift the sleeper's rolling profile
+  /// baseline.
   static bool shouldFold({
     required Set<String> alreadyFolded,
     required String dayId,
     required bool hasOverride,
+    bool isElevatedHr = false,
   }) =>
-      !hasOverride && !alreadyFolded.contains(dayId);
+      !hasOverride && !isElevatedHr && !alreadyFolded.contains(dayId);
 
   /// Whether the data has reached the end of the day's window ([dayEndSec],
   /// the last second of the day), so its night is over and complete. Before that a
@@ -99,6 +111,54 @@ class SleepProfilePolicy {
   /// Whether a profile with [nights] folded nights may influence staging.
   static bool shouldBlend(int? nights) =>
       nights != null && nights >= minNightsForBlend;
+
+  /// Whether tonight's heart rate is elevated enough above the rolling profile
+  /// that blending `hrSleepMedian` / `hrArousal` toward history would pull wake
+  /// thresholds down into motionless sleep.
+  static bool isElevatedHrNight({
+    required double? profileHrSleepMedian,
+    required double? nightHrMedian,
+    required double? openingHrMedian,
+  }) {
+    if (profileHrSleepMedian == null || !profileHrSleepMedian.isFinite) {
+      return false;
+    }
+    if (nightHrMedian != null &&
+        nightHrMedian.isFinite &&
+        nightHrMedian > profileHrSleepMedian + maxNightHrElevationBpm) {
+      return true;
+    }
+    if (openingHrMedian != null &&
+        openingHrMedian.isFinite &&
+        openingHrMedian > profileHrSleepMedian + maxOpeningHrElevationBpm) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Median of finite `> 0` heart-rate samples in `[startIdx, endIdx)`, or
+  /// `null` when empty or fewer than [minSamples] valid values exist.
+  static double? medianValidHr(
+    List<num?> hr,
+    int startIdx,
+    int endIdx, {
+    int minSamples = 60,
+  }) {
+    final lo = startIdx.clamp(0, hr.length);
+    final hi = endIdx.clamp(lo, hr.length);
+    final vals = <double>[];
+    for (var i = lo; i < hi; i++) {
+      final v = hr[i];
+      if (v == null) continue;
+      final d = v.toDouble();
+      if (d.isFinite && d > 0) vals.add(d);
+    }
+    if (vals.isEmpty || vals.length < minSamples) return null;
+    vals.sort();
+    final mid = vals.length ~/ 2;
+    if (vals.length.isOdd) return vals[mid];
+    return (vals[mid - 1] + vals[mid]) / 2.0;
+  }
 
   /// [alreadyFolded] + [dayId], sorted and capped. The cap evicts the OLDEST
   /// entries: re-folding a day that has aged out is far less harmful than an

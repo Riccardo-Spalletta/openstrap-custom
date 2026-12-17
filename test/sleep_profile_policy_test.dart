@@ -354,4 +354,106 @@ void main() {
       );
     });
   });
+
+  group('elevated-HR night guard', () {
+    test('returns false on normal nights', () {
+      expect(
+        SleepProfilePolicy.isElevatedHrNight(
+          profileHrSleepMedian: 49.0,
+          nightHrMedian: 51.4,
+          openingHrMedian: 52.0,
+        ),
+        isFalse,
+      );
+    });
+
+    test('returns true when nightHrMedian exceeds profile + 3.5', () {
+      expect(
+        SleepProfilePolicy.isElevatedHrNight(
+          profileHrSleepMedian: 49.0,
+          nightHrMedian: 55.7,
+          openingHrMedian: 52.0,
+        ),
+        isTrue,
+      );
+    });
+
+    test('returns true when openingHrMedian exceeds profile + 5.0', () {
+      expect(
+        SleepProfilePolicy.isElevatedHrNight(
+          profileHrSleepMedian: 49.0,
+          nightHrMedian: 52.0,
+          openingHrMedian: 61.5,
+        ),
+        isTrue,
+      );
+    });
+
+    test('returns false when profile median or both observed medians are null',
+        () {
+      expect(
+        SleepProfilePolicy.isElevatedHrNight(
+          profileHrSleepMedian: null,
+          nightHrMedian: 65.0,
+          openingHrMedian: 70.0,
+        ),
+        isFalse,
+      );
+      expect(
+        SleepProfilePolicy.isElevatedHrNight(
+          profileHrSleepMedian: 49.0,
+          nightHrMedian: null,
+          openingHrMedian: null,
+        ),
+        isFalse,
+      );
+    });
+
+    test('medianValidHr skips 0, negatives, non-finite values, and short spans',
+        () {
+      final hr = <num?>[
+        0,
+        -5,
+        double.nan,
+        double.infinity,
+        double.negativeInfinity,
+        null,
+        ...List<num>.filled(30, 50),
+        ...List<num>.filled(30, 60),
+      ];
+      expect(
+        SleepProfilePolicy.medianValidHr(hr, 0, hr.length, minSamples: 60),
+        55.0,
+      );
+      expect(
+        SleepProfilePolicy.medianValidHr(hr, 0, hr.length, minSamples: 61),
+        isNull,
+      );
+      expect(
+        SleepProfilePolicy.medianValidHr(const <num?>[], 0, 10, minSamples: 1),
+        isNull,
+      );
+    });
+
+    test('shouldFold excludes elevated-HR nights', () {
+      expect(
+        SleepProfilePolicy.shouldFold(
+          alreadyFolded: const {},
+          dayId: '2026-07-31',
+          hasOverride: false,
+          isElevatedHr: true,
+        ),
+        isFalse,
+      );
+      expect(
+        SleepProfilePolicy.shouldFold(
+          alreadyFolded: const {},
+          dayId: '2026-07-31',
+          hasOverride: false,
+          isElevatedHr: false,
+        ),
+        isTrue,
+      );
+    });
+  });
 }

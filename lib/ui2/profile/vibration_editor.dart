@@ -17,6 +17,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/notification_rule.dart';
+import '../../models/vibration_log.dart';
 import '../../notify/notification_relay.dart';
 import '../../state/app_state.dart';
 import '../ui2.dart';
@@ -31,7 +32,8 @@ class VibrationEditorScreen extends StatefulWidget {
 
 class _VibrationEditorScreenState extends State<VibrationEditorScreen>
     with WidgetsBindingObserver {
-  int _tab = 0; // 0 = Regole, 1 = Cronologia
+  int _tab = 0; // 0 = Regole, 1 = Notifiche, 2 = Log
+  _LogFilter _logFilter = _LogFilter.all;
   bool _macroExpanded = false;
   String? _taskerToken;
   bool _copiedToken = false;
@@ -135,10 +137,11 @@ class _VibrationEditorScreenState extends State<VibrationEditorScreen>
     final connected = app.isConnected;
 
     return AnimatedBuilder(
-      animation: relay,
+      animation: Listenable.merge([relay, app.vibrationLog]),
       builder: (c, _) {
         final rules = relay.rules;
         final history = relay.history;
+        final logEntries = app.vibrationLog.entries;
         final looping = relay.isLooping;
 
         return Scaffold(
@@ -157,13 +160,21 @@ class _VibrationEditorScreenState extends State<VibrationEditorScreen>
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(S.x4, S.x1, S.x4, S.x10),
                     children: [
-                      if (!relay.supported)
+                      if (!relay.supported) ...[
                         const StatusCard(
                           'Solo su Android',
                           'Leggere le notifiche delle altre app per far vibrare la band è supportato solo su Android.',
                           icon: LucideIcons.smartphone,
-                        )
-                      else ...[
+                        ),
+                        const SizedBox(height: S.x3),
+                        _VibrationLogSection(
+                          entries: logEntries,
+                          filter: _logFilter,
+                          onFilterChanged: (f) =>
+                              setState(() => _logFilter = f),
+                          onClear: app.vibrationLog.clear,
+                        ),
+                      ] else ...[
                         // ── Active Loop Stop Banner ──
                         if (looping) ...[
                           _ActiveLoopBanner(
@@ -266,11 +277,12 @@ class _VibrationEditorScreenState extends State<VibrationEditorScreen>
                         ),
                         const SizedBox(height: S.x3),
 
-                        // ── Segmented Switcher: Regole | Cronologia ──
+                        // ── Segmented Switcher: Regole | Notifiche | Log ──
                         _SegmentedTabs(
                           activeIndex: _tab,
                           rulesCount: rules.length,
                           historyCount: history.length,
+                          logCount: logEntries.length,
                           onSelect: (i) => setState(() => _tab = i),
                         ),
                         const SizedBox(height: S.x3),
@@ -341,14 +353,23 @@ class _VibrationEditorScreenState extends State<VibrationEditorScreen>
                             ),
                             onCopyToken: _copyToken,
                           ),
-                        ] else ...[
-                          // ── CRONOLOGIA TAB ──
+                        ] else if (_tab == 1) ...[
+                          // ── NOTIFICHE TAB ──
                           _HistorySection(
                             history: history,
                             relay: relay,
                             onClear: relay.clearHistory,
                             onCreateFrom: (entry) =>
                                 _openNewRule(fromHistory: entry),
+                          ),
+                        ] else ...[
+                          // ── LOG VIBRAZIONI TAB ──
+                          _VibrationLogSection(
+                            entries: logEntries,
+                            filter: _logFilter,
+                            onFilterChanged: (f) =>
+                                setState(() => _logFilter = f),
+                            onClear: app.vibrationLog.clear,
                           ),
                         ],
                       ],
@@ -412,19 +433,21 @@ class _ActiveLoopBanner extends StatelessWidget {
   }
 }
 
-// ── 2-Tab Segmented Switcher ─────────────────────────────────────────────────
+// ── 3-Tab Segmented Switcher ─────────────────────────────────────────────────
 
 class _SegmentedTabs extends StatelessWidget {
   const _SegmentedTabs({
     required this.activeIndex,
     required this.rulesCount,
     required this.historyCount,
+    required this.logCount,
     required this.onSelect,
   });
 
   final int activeIndex;
   final int rulesCount;
   final int historyCount;
+  final int logCount;
   final ValueChanged<int> onSelect;
 
   @override
@@ -450,10 +473,19 @@ class _SegmentedTabs extends StatelessWidget {
           const SizedBox(width: S.x1),
           Expanded(
             child: _TabPill(
-              label: 'Cronologia ($historyCount)',
-              icon: LucideIcons.history,
+              label: 'Notifiche ($historyCount)',
+              icon: LucideIcons.bell,
               active: activeIndex == 1,
               onTap: () => onSelect(1),
+            ),
+          ),
+          const SizedBox(width: S.x1),
+          Expanded(
+            child: _TabPill(
+              label: 'Log ($logCount)',
+              icon: LucideIcons.history,
+              active: activeIndex == 2,
+              onTap: () => onSelect(2),
             ),
           ),
         ],
@@ -482,7 +514,7 @@ class _TabPill extends StatelessWidget {
       onTap: onTap,
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
+        padding: const EdgeInsets.symmetric(horizontal: S.x2, vertical: S.x2),
         decoration: BoxDecoration(
           color: active ? p.card : C.n900.withValues(alpha: 0),
           borderRadius: R.rSm,
@@ -493,16 +525,18 @@ class _TabPill extends StatelessWidget {
           children: [
             Icon(
               icon,
-              size: 15,
+              size: 14,
               color: active ? p.on(C.crimson) : p.ink2,
             ),
-            const SizedBox(width: S.x2),
+            const SizedBox(width: S.x1),
             Flexible(
               child: Text(
                 label,
-                style: F.body.copyWith(
+                style: F.cap.copyWith(
                   color: active ? p.ink : p.ink2,
+                  fontWeight: FontWeight.w600,
                 ),
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -1171,6 +1205,267 @@ class _HistoryIcon extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(color: p.wash(C.blue), borderRadius: R.rSm),
       child: Text(letter, style: F.cap.copyWith(color: p.on(C.blue))),
+    );
+  }
+}
+
+// ── Strap Vibration Log Tab ──────────────────────────────────────────────────
+
+enum _LogFilter {
+  all('Tutte'),
+  notifications('Notifiche'),
+  alarms('Sveglie'),
+  reminders('Promemoria'),
+  other('Altro');
+
+  const _LogFilter(this.label);
+  final String label;
+
+  bool matches(VibrationSource s) => switch (this) {
+        _LogFilter.all => true,
+        _LogFilter.notifications => s == VibrationSource.notification,
+        _LogFilter.alarms =>
+          s == VibrationSource.alarm || s == VibrationSource.smartWake,
+        _LogFilter.reminders =>
+          s == VibrationSource.water ||
+              s == VibrationSource.medication ||
+              s == VibrationSource.inactivity,
+        _LogFilter.other =>
+          s == VibrationSource.workout ||
+              s == VibrationSource.breathing ||
+              s == VibrationSource.tasker ||
+              s == VibrationSource.findBand ||
+              s == VibrationSource.test ||
+              s == VibrationSource.other,
+      };
+}
+
+class _VibrationLogSection extends StatelessWidget {
+  const _VibrationLogSection({
+    required this.entries,
+    required this.filter,
+    required this.onFilterChanged,
+    required this.onClear,
+  });
+
+  final List<VibrationLogEntry> entries;
+  final _LogFilter filter;
+  final ValueChanged<_LogFilter> onFilterChanged;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final filtered = [
+      for (final e in entries)
+        if (filter.matches(e.source)) e,
+    ];
+    final now = DateTime.now();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (var i = 0; i < _LogFilter.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: S.x2),
+                _LogFilterChip(
+                  label: _LogFilter.values[i].label,
+                  selected: filter == _LogFilter.values[i],
+                  onTap: () => onFilterChanged(_LogFilter.values[i]),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: S.x2),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                filtered.length == 1
+                    ? '1 vibrazione'
+                    : '${filtered.length} vibrazioni',
+                style: F.cap.copyWith(color: p.ink2),
+              ),
+            ),
+            if (entries.isNotEmpty)
+              Pressable(
+                onTap: onClear,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: S.x2,
+                    vertical: S.x1,
+                  ),
+                  child: Text(
+                    'Svuota',
+                    style: F.cap.copyWith(
+                      color: p.on(C.crimson),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: S.x2),
+        if (entries.isEmpty)
+          const StatusCard(
+            'Nessuna vibrazione registrata',
+            'Qui compariranno tutte le vibrazioni inviate al cinturino con data, ora e motivo.',
+            icon: LucideIcons.history,
+          )
+        else if (filtered.isEmpty)
+          const StatusCard(
+            'Nessuna vibrazione in questa categoria',
+            'Seleziona un altro filtro per visualizzare le altre vibrazioni registrate.',
+            icon: LucideIcons.history,
+          )
+        else
+          for (final entry in filtered) ...[
+            _VibrationLogRow(entry: entry, now: now),
+            const SizedBox(height: S.x2),
+          ],
+      ],
+    );
+  }
+}
+
+class _LogFilterChip extends StatelessWidget {
+  const _LogFilterChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    return Pressable(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x2),
+        decoration: BoxDecoration(
+          color: selected ? p.fill(C.crimson) : p.card2,
+          borderRadius: R.rPill,
+          border: selected ? null : Border.all(color: p.line),
+        ),
+        child: Text(
+          label,
+          style: F.cap.copyWith(
+            color: selected ? p.inkOnFill : p.ink2,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VibrationLogRow extends StatelessWidget {
+  const _VibrationLogRow({required this.entry, required this.now});
+
+  final VibrationLogEntry entry;
+  final DateTime now;
+
+  static (Color, IconData) _metaFor(VibrationSource source) => switch (source) {
+        VibrationSource.notification => (C.crimson, LucideIcons.bell),
+        VibrationSource.alarm => (C.orange, LucideIcons.alarmClock),
+        VibrationSource.smartWake => (C.domSleep, LucideIcons.sunrise),
+        VibrationSource.workout => (C.green, LucideIcons.activity),
+        VibrationSource.breathing => (C.teal, LucideIcons.wind),
+        VibrationSource.water => (C.blue, LucideIcons.droplet),
+        VibrationSource.medication => (C.purple, LucideIcons.pill),
+        VibrationSource.inactivity => (C.orange, LucideIcons.footprints),
+        VibrationSource.tasker => (C.domSleep, LucideIcons.workflow),
+        VibrationSource.findBand => (C.blue, LucideIcons.radar),
+        VibrationSource.test => (C.n500, LucideIcons.vibrate),
+        VibrationSource.other => (C.n500, LucideIcons.zap),
+      };
+
+  static String _fmtTimestamp(int timestampMs, DateTime now) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    final date = DateTime(dt.year, dt.month, dt.day);
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    if (date == today) return 'Oggi $hh:$mm';
+    if (date == yesterday) return 'Ieri $hh:$mm';
+    final dd = dt.day.toString().padLeft(2, '0');
+    final mo = dt.month.toString().padLeft(2, '0');
+    return '$dd/$mo $hh:$mm';
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final p = P.of(c);
+    final (color, icon) = _metaFor(entry.source);
+    final hasPattern =
+        entry.patternLabel != null && entry.patternLabel!.trim().isNotEmpty;
+
+    return Surface(
+      pad: const EdgeInsets.all(S.x3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: p.wash(color),
+              borderRadius: R.rSm,
+            ),
+            child: Icon(icon, size: 18, color: p.on(color)),
+          ),
+          const SizedBox(width: S.x3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entry.title,
+                  style: F.body.copyWith(
+                    color: p.ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (entry.detail.trim().isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    entry.detail,
+                    style: F.cap.copyWith(color: p.ink2),
+                  ),
+                ],
+                if (hasPattern || !entry.delivered) ...[
+                  const SizedBox(height: S.x1),
+                  Wrap(
+                    spacing: S.x1,
+                    runSpacing: S.x1,
+                    children: [
+                      if (hasPattern) Pill(entry.patternLabel!, color),
+                      if (!entry.delivered)
+                        const Pill('Non consegnata', C.n500),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: S.x2),
+          Text(
+            _fmtTimestamp(entry.timestampMs, now),
+            style: F.over.copyWith(color: p.ink3),
+            textAlign: TextAlign.right,
+          ),
+        ],
+      ),
     );
   }
 }

@@ -30,6 +30,7 @@ import '../../state/clock_format.dart' show formatClockOf;
 import '../../state/locale_controller.dart';
 import '../../state/prefs.dart';
 import '../../models/metric.dart';
+import '../onboarding/splash.dart' show poohwLoadingView;
 import '../profile/alarm.dart' show AlarmArmState, AlarmScreen, alarmArmOf;
 import '../profile/devices.dart' show DeviceFilter;
 import '../profile/profile.dart' show ProfileAvatar;
@@ -499,12 +500,18 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
 
   /// The pushed screen's scaffold, or the tab's own header and footer.
   Widget _frame(BuildContext c, String title, List<Widget> body,
-      {String sub = ''}) {
+      {String sub = '', bool showAlarm = true}) {
     if (!widget.embedded) {
       return detailScaffold(
         c,
         title,
-        [const _SleepAlarmButton(), const SizedBox(height: S.x3), ...body],
+        [
+          if (showAlarm) ...[
+            const _SleepAlarmButton(),
+            const SizedBox(height: S.x3),
+          ],
+          ...body,
+        ],
         sub: sub,
       );
     }
@@ -522,8 +529,10 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
               padding: const EdgeInsets.only(left: S.x1, bottom: S.x2),
               child: Text(sub, style: F.over.copyWith(color: p.ink3)),
             ),
-          const _SleepAlarmButton(),
-          const SizedBox(height: S.x3),
+          if (showAlarm) ...[
+            const _SleepAlarmButton(),
+            const SizedBox(height: S.x3),
+          ],
           ...body,
           // Not under a read error: `_d` may still be the latest night while
           // the asked-for one failed.
@@ -720,10 +729,16 @@ class _SleepDetailState extends State<SleepDetail> with RevisionReload {
     final p = P.of(c);
     final title = l?.sleepDetailNavTitle ?? 'Sleep';
     if (_loading && _d == null) {
-      return _frame(c, title, [
-        const SizedBox(height: S.x8),
-        Center(child: CircularProgressIndicator()),
-      ]);
+      if (widget.embedded) return poohwLoadingView(c);
+      return _frame(
+        c,
+        title,
+        const [
+          SizedBox(height: S.x8),
+          Center(child: CircularProgressIndicator()),
+        ],
+        showAlarm: false,
+      );
     }
 
     if (_failed) {

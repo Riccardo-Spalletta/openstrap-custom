@@ -31,9 +31,13 @@ class BodyBatteryCard extends StatelessWidget {
     final netDrain = reading.netDrainRounded;
 
     final startPrefix = reading.isCarryOver ? 'Ieri' : 'Mattina';
+    final hasRecoveryAndSleep =
+        reading.basis == BodyBatteryBasis.recovery && reading.sleepMin != null;
     final startPart = reading.isEstimated
         ? '$startPrefix ~$morning (stima sonno)'
-        : '$startPrefix $morning (Recovery ${reading.readinessValue!.round()})';
+        : hasRecoveryAndSleep
+            ? '$startPrefix $morning (Recovery + Sonno · ${reading.readinessValue!.round()})'
+            : '$startPrefix $morning (Recovery ${reading.readinessValue!.round()})';
     final drainPart = _drainSummary(reading, netDrain);
 
     return Surface(
@@ -378,7 +382,9 @@ class _BodyBatterySheet extends StatelessWidget {
                           : 'Ricarica notturna (partenza)',
                       detail: reading.isEstimated
                           ? '${_formatHoursMin(reading.sleepMin!)} su ${_formatHoursMin(reading.sleepNeedMin ?? kDefaultSleepNeedMin)}'
-                          : 'Basata su Recovery ${reading.readinessValue!.round()}%',
+                          : (reading.sleepMin != null
+                              ? 'Basata su Recovery + Sonno (${reading.readinessValue!.round()}% · ${_formatHoursMin(reading.sleepMin!)})'
+                              : 'Basata su Recovery ${reading.readinessValue!.round()}%'),
                       delta: '+${reading.morningCharge}',
                     ),
                     const SizedBox(height: S.x3),

@@ -327,7 +327,8 @@ Future<AlarmArmResult> armNextBandAlarmOccurrence({
   required int? currentArmedEpoch,
   DateTime? now,
 }) async {
-  final next = nextBandAlarmOccurrence(alarms, now ?? DateTime.now())?.at;
+  final occ = nextBandAlarmOccurrence(alarms, now ?? DateTime.now());
+  final next = occ == null ? null : strapArmInstantFor(occ.alarm, occ.at);
   return _armNextInstant(
     engine: engine,
     next: next,

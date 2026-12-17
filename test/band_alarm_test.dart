@@ -162,4 +162,165 @@ void main() {
       expect(parsed, [orig]);
     });
   });
+
+  group('BandAlarm per-alarm vibration', () {
+    test('defaults to strapDefault with repeatCount 3 and loop true', () {
+      const alarm = BandAlarm(id: 'def', hour: 7, minute: 0);
+      expect(alarm.vibration, AlarmVibrationType.strapDefault);
+      expect(alarm.vibration.isCustom, isFalse);
+      expect(alarm.vibrationRepeatCount, 3);
+      expect(alarm.vibrationLoop, isTrue);
+      expect(alarm.vibrationSummary, 'Predefinita band');
+    });
+
+    test('fromJson provides backwards-compatible defaults when vibration keys are absent', () {
+      final legacy = BandAlarm.fromJson({
+        'id': 'legacy_1',
+        'hour': 7,
+        'minute': 30,
+        'label': 'Sveglia',
+        'enabled': true,
+        'weekdays': [0, 1, 2, 3, 4],
+        'deleteAfterFire': false,
+        'smartWindowMinutes': 30,
+      });
+      expect(legacy.vibration, AlarmVibrationType.strapDefault);
+      expect(legacy.vibrationRepeatCount, 3);
+      expect(legacy.vibrationLoop, isTrue);
+      expect(AlarmVibrationType.fromName('unknown_value'),
+          AlarmVibrationType.strapDefault);
+    });
+
+    test('JSON round-trip preserves custom vibration fields', () {
+      const custom = BandAlarm(
+        id: 'custom_fast',
+        hour: 6,
+        minute: 45,
+        label: 'Corsa',
+        weekdays: [1, 3],
+        deleteAfterFire: false,
+        vibration: AlarmVibrationType.fast,
+        vibrationRepeatCount: 5,
+        vibrationLoop: false,
+      );
+      final parsed = decodeBandAlarms(encodeBandAlarms([custom]));
+      expect(parsed, [custom]);
+      expect(parsed.first.vibration, AlarmVibrationType.fast);
+      expect(parsed.first.vibrationRepeatCount, 5);
+      expect(parsed.first.vibrationLoop, isFalse);
+    });
+
+    test('strapArmInstantFor keeps HH:mm:00 for strapDefault and adds 45s for custom', () {
+      final occ = DateTime(2026, 8, 24, 7, 0);
+      const strap = BandAlarm(id: 's', hour: 7, minute: 0);
+      const custom = BandAlarm(
+        id: 'c',
+        hour: 7,
+        minute: 0,
+        vibration: AlarmVibrationType.normal,
+      );
+      expect(strapArmInstantFor(strap, occ), DateTime(2026, 8, 24, 7, 0, 0));
+      expect(
+        strapArmInstantFor(custom, occ),
+        DateTime(2026, 8, 24, 7, 0, kCustomAlarmFallbackOffsetSec),
+      );
+    });
+
+    test('armedBandAlarmSmartWakeWindow matches oneShotEpoch and oneShotEpoch + 45', () {
+      final createdAt = DateTime(2026, 8, 24, 22, 0);
+      final customOneShot = const BandAlarm(
+        id: 'os_custom',
+        hour: 7,
+        minute: 15,
+        smartWindowMinutes: 30,
+        vibration: AlarmVibrationType.alarm,
+      ).withResolvedOneShot(createdAt);
+      final epoch = customOneShot.oneShotEpoch!;
+
+      final matchExact = armedBandAlarmSmartWakeWindow(
+        epoch: epoch,
+        alarms: [customOneShot],
+      );
+      expect(matchExact?.minutes, 30);
+      expect(matchExact?.windowEnd, DateTime(2026, 8, 25, 7, 15, 0));
+
+      final matchFallback = armedBandAlarmSmartWakeWindow(
+        epoch: epoch + kCustomAlarmFallbackOffsetSec,
+        alarms: [customOneShot],
+      );
+      expect(matchFallback?.minutes, 30);
+      expect(
+        matchFallback?.windowEnd,
+        DateTime(2026, 8, 25, 7, 15, kCustomAlarmFallbackOffsetSec),
+      );
+    });
+
+    test('pruneSpentOneShotAlarms waits until oneShotEpoch + 45 for custom alarms', () {
+      final createdAt = DateTime(2026, 8, 24, 6, 0);
+      final customOneShot = const BandAlarm(
+        id: 'os_wait',
+        hour: 7,
+        minute: 0,
+        vibration: AlarmVibrationType.fast,
+      ).withResolvedOneShot(createdAt);
+
+      final beforeFallback = pruneSpentOneShotAlarms(
+        [customOneShot],
+        DateTime(2026, 8, 24, 7, 0, 20),
+      );
+      expect(beforeFallback.changed, isFalse);
+      expect(beforeFallback.alarms, hasLength(1));
+
+      final afterFallback = pruneSpentOneShotAlarms(
+        [customOneShot],
+        DateTime(2026, 8, 24, 7, 0, kCustomAlarmFallbackOffsetSec),
+      );
+      expect(afterFallback.changed, isTrue);
+      expect(afterFallback.alarms, isEmpty);
+    });
+
+    test('vibrationSummary formats strapDefault, loop, single, and repeat counts', () {
+      expect(
+        const BandAlarm(
+          id: '1',
+          hour: 7,
+          minute: 0,
+          vibration: AlarmVibrationType.strapDefault,
+        ).vibrationSummary,
+        'Predefinita band',
+      );
+      expect(
+        const BandAlarm(
+          id: '2',
+          hour: 7,
+          minute: 0,
+          vibration: AlarmVibrationType.fast,
+          vibrationLoop: true,
+        ).vibrationSummary,
+        'Veloce · Loop',
+      );
+      expect(
+        const BandAlarm(
+          id: '3',
+          hour: 7,
+          minute: 0,
+          vibration: AlarmVibrationType.normal,
+          vibrationRepeatCount: 1,
+          vibrationLoop: false,
+        ).vibrationSummary,
+        'Normale',
+      );
+      expect(
+        const BandAlarm(
+          id: '4',
+          hour: 7,
+          minute: 0,
+          vibration: AlarmVibrationType.alarm,
+          vibrationRepeatCount: 5,
+          vibrationLoop: false,
+        ).vibrationSummary,
+        'Lunga · 5×',
+      );
+    });
+  });
 }

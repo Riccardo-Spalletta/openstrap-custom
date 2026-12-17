@@ -36,6 +36,7 @@ import 'stress_backfill.dart' show backfillStressScale;
 import 'readiness_calibration_backfill.dart'
     show backfillReadinessCalibration, seedRecentReadinessZ;
 
+import 'package:collection/collection.dart' show lowerBound;
 import 'package:crypto/crypto.dart' show sha1;
 import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'package:flutter/foundation.dart';
@@ -5067,6 +5068,7 @@ class DerivationEngine {
     }
     Future<(String, String?, int, Uint8List?, int, int, List<String>)> stage() =>
         _runIsolateCancellable(() {
+      ana.SleepUserProfile? blendedProfile;
       try {
         final p = profileJson == null
             ? null
@@ -5076,13 +5078,14 @@ class DerivationEngine {
         // is only WITHHELD FROM STAGING here; accumulation into it happens on
         // the main isolate in _foldObservationIntoProfile, which re-reads the
         // current profile, so a withheld night still counts toward `nights`.
-        ana.cardioUserProfile =
-            SleepProfilePolicy.shouldBlend(p?.nights) ? p : null;
+        blendedProfile = SleepProfilePolicy.shouldBlend(p?.nights) ? p : null;
+        ana.cardioUserProfile = blendedProfile;
       } catch (_) {
         // Defense in depth: an incompatible/outdated persisted profile must
         // fall back to a cold start, never throw inside the worker (an uncaught
         // throw here bubbles to processDay's per-day catch → the day gets stuck
         // marked 'error' every pass until the row is fixed).
+        blendedProfile = null;
         ana.cardioUserProfile = null;
       }
       ana.cardioRecordObservations = true;
@@ -5096,7 +5099,7 @@ class DerivationEngine {
       } else {
         rowCache = null;
       }
-      final candidate = prepareSleepSessionCandidate(
+      var candidate = prepareSleepSessionCandidate(
         searchSub,
         targetDay: dayId,
         skipUnusedDays: skipUnusedDays,
@@ -5106,6 +5109,55 @@ class DerivationEngine {
         vendorNights: vendorNights,
         rowCache: rowCache,
       );
+      var isElevatedHr = false;
+      if (blendedProfile != null &&
+          candidate.present &&
+          candidate.sleepOffsetSec > candidate.sleepOnsetSec &&
+          searchSub.tsSec.isNotEmpty) {
+        final onsetSec = candidate.sleepOnsetSec;
+        final offsetSec = candidate.sleepOffsetSec;
+        final onsetIdx = lowerBound(searchSub.tsSec, onsetSec);
+        final offsetIdx = lowerBound(searchSub.tsSec, offsetSec);
+        final openingEndIdx =
+            lowerBound(searchSub.tsSec, math.min(offsetSec, onsetSec + 10800));
+        final nightMed =
+            SleepProfilePolicy.medianValidHr(searchSub.hr, onsetIdx, offsetIdx);
+        final openingMed = SleepProfilePolicy.medianValidHr(
+            searchSub.hr, onsetIdx, openingEndIdx);
+        if (SleepProfilePolicy.isElevatedHrNight(
+          profileHrSleepMedian: blendedProfile.hrSleepMedian,
+          nightHrMedian: nightMed,
+          openingHrMedian: openingMed,
+        )) {
+          isElevatedHr = true;
+          ana.cardioUserProfile = ana.SleepUserProfile(
+            nights: blendedProfile.nights,
+            hrFloorP5: blendedProfile.hrFloorP5,
+            hrFloorP25: blendedProfile.hrFloorP25,
+            hrSleepMedian: null,
+            hrArousal: null,
+            rmssdMed: blendedProfile.rmssdMed,
+            rmssdMad: blendedProfile.rmssdMad,
+            enmoStillCut: blendedProfile.enmoStillCut,
+            enmoMoveCut: blendedProfile.enmoMoveCut,
+            lfhfMed: blendedProfile.lfhfMed,
+            rkMed: blendedProfile.rkMed,
+            updatedAtMs: blendedProfile.updatedAtMs,
+          );
+          ana.resetCardioObservations();
+          debugSegmentedDayCount = 0;
+          candidate = prepareSleepSessionCandidate(
+            searchSub,
+            targetDay: dayId,
+            skipUnusedDays: skipUnusedDays,
+            recordTargetOnly: true,
+            override: override,
+            priorSleep: priorSleep,
+            vendorNights: vendorNights,
+            rowCache: rowCache,
+          );
+        }
+      }
       // Fold the TARGET sleep (most epochs of its own observations) into the
       // rolling profile — done here in the worker because the observations live
       // in THIS isolate's globals. Skipped for overrides. EWMA self-seeds.
@@ -5119,7 +5171,7 @@ class DerivationEngine {
       // onto whichever day was re-derived last. Measured effect of that
       // corrupt profile on the same nights: wake 4.3% -> 36.4%, deep 1.9% ->
       // 0.0%. One fold per day_id, ever.
-      if (mayFold && candidate.present) {
+      if (mayFold && candidate.present && !isElevatedHr) {
         final obs = ana.takeCardioObservations();
         // THIS night's own observation, matched on the window it was staged
         // over. The search window also stages the day before's sessions; the

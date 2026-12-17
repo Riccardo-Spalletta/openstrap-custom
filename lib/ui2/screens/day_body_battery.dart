@@ -101,6 +101,9 @@ class DayBodyBatteryData {
     Map<int, BatterySleepStage> sleepStageByMinute = const {};
     Map<int, double> strainByMinute = const {};
     Map<int, int> zoneByMinute = const {};
+    Map<int, double> daytimeHrvByMinute = const {};
+    double? stressScore;
+    double? nocturnalRmssd;
 
     if (day != null && dayEndSec > dayStartSec) {
       await repo.sharingDayReads(() async {
@@ -125,6 +128,19 @@ class DayBodyBatteryData {
             dayEndSec: dayEndSec,
           );
         } catch (_) {}
+        try {
+          final stressData = await repo.getDayStress(day);
+          final stressBlk = stressData['stress'];
+          if (stressBlk is Map) {
+            stressScore = (stressBlk['score'] as num?)?.toDouble();
+            nocturnalRmssd = (stressBlk['rmssd'] as num?)?.toDouble();
+          }
+          daytimeHrvByMinute = parseDaytimeHrvByMinute(
+            stressData['daytime_hrv'],
+            dayStartSec: dayStartSec,
+            dayEndSec: dayEndSec,
+          );
+        } catch (_) {}
       });
     }
 
@@ -136,6 +152,7 @@ class DayBodyBatteryData {
       strain: home.strain.value?.toDouble(),
       preSleepStrain: home.preSleepStrain,
       strainTarget: (home.strainTarget?['value'] as num?)?.toDouble(),
+      stressScore: stressScore ?? home.stressScore,
       napMin: home.napMin,
       wakeTs: home.wakeTs,
       now: now,
@@ -167,6 +184,8 @@ class DayBodyBatteryData {
       sleepStageByMinute: sleepStageByMinute,
       strainByMinute: strainByMinute,
       zoneByMinute: zoneByMinute,
+      daytimeHrvByMinute: daytimeHrvByMinute,
+      nocturnalRmssd: nocturnalRmssd,
       maxMinute: maxMinute,
     );
 
@@ -646,7 +665,11 @@ class _DayBodyBatteryScreenState extends State<DayBodyBatteryScreen>
                       child: _MiniStatTile(
                         label: 'PARTENZA',
                         value: '${reading.morningCharge}',
-                        sub: reading.isEstimated ? 'stima sonno' : 'Recovery',
+                        sub: reading.isEstimated
+                            ? 'stima sonno'
+                            : (reading.sleepMin != null
+                                ? 'Recovery + Sonno'
+                                : 'Recovery'),
                         accent: C.green,
                       ),
                     ),
@@ -1346,7 +1369,9 @@ class _BreakdownCard extends StatelessWidget {
             title: 'Ricarica notturna (partenza)',
             subtitle: reading.isEstimated
                 ? 'Stimata dal sonno (Recovery non ancora disponibile)'
-                : 'Ancorata alla Recovery ${reading.readinessValue!.round()}/100',
+                : (reading.sleepMin != null
+                    ? 'Basata su Recovery + Sonno (${reading.readinessValue!.round()}/100)'
+                    : 'Ancorata alla Recovery ${reading.readinessValue!.round()}/100'),
             value: '+${reading.morningCharge}',
           ),
           Divider(height: S.x4, color: p.line),

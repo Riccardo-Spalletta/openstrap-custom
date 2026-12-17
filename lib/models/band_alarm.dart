@@ -17,6 +17,40 @@ import '../state/alarm_schedule.dart';
 
 const String kBandAlarmsPrefsKey = 'band_alarms_v1';
 
+/// Seconds after the target alarm minute at which the strap's autonomous
+/// fallback alarm is armed when a custom phone-driven vibration is selected.
+const int kCustomAlarmFallbackOffsetSec = 45;
+
+/// Per-alarm haptic pattern played when the alarm fires.
+enum AlarmVibrationType {
+  strapDefault('Predefinita band', 'Autonoma ~24s · anche offline', null),
+  normal('Normale', 'Impulso singolo', 0),
+  fast('Veloce', 'Doppio rapido', 2),
+  alarm('Lunga', 'Vibrazione sveglia', 1);
+
+  const AlarmVibrationType(this.label, this.subtitle, this.patternCode);
+
+  final String label;
+  final String subtitle;
+  final int? patternCode;
+
+  bool get isCustom => this != strapDefault;
+
+  static AlarmVibrationType fromName(String? raw) =>
+      AlarmVibrationType.values.firstWhere(
+        (v) => v.name == raw,
+        orElse: () => AlarmVibrationType.strapDefault,
+      );
+}
+
+/// Exact instant armed on the strap's RTC for [alarm] at [occurrence].
+/// Custom vibration alarms arm +45s later as a hardware safety fallback in case
+/// the phone is disconnected at wake time.
+DateTime strapArmInstantFor(BandAlarm alarm, DateTime occurrence) =>
+    alarm.vibration.isCustom
+        ? occurrence.add(const Duration(seconds: kCustomAlarmFallbackOffsetSec))
+        : occurrence;
+
 class BandAlarm {
   final String id;
   final int hour;
@@ -40,6 +74,16 @@ class BandAlarm {
   /// Smart Wake Window in minutes (`0` = off, or `15` / `30` / `45`).
   final int smartWindowMinutes;
 
+  /// Selected vibration style when this alarm fires.
+  final AlarmVibrationType vibration;
+
+  /// Number of pulses (`1..5`) when [vibration] is custom and [vibrationLoop]
+  /// is false.
+  final int vibrationRepeatCount;
+
+  /// Whether a custom [vibration] repeats in a continuous loop until stopped.
+  final bool vibrationLoop;
+
   const BandAlarm({
     required this.id,
     required this.hour,
@@ -50,9 +94,19 @@ class BandAlarm {
     this.deleteAfterFire = true,
     this.oneShotEpoch,
     this.smartWindowMinutes = 0,
+    this.vibration = AlarmVibrationType.strapDefault,
+    this.vibrationRepeatCount = 3,
+    this.vibrationLoop = true,
   });
 
   bool get isOneShot => weekdays.isEmpty;
+
+  String get vibrationSummary {
+    if (!vibration.isCustom) return 'Predefinita band';
+    if (vibrationLoop) return '${vibration.label} · Loop';
+    if (vibrationRepeatCount == 1) return vibration.label;
+    return '${vibration.label} · $vibrationRepeatCount×';
+  }
 
   BandAlarm copyWith({
     String? id,
@@ -65,6 +119,9 @@ class BandAlarm {
     int? oneShotEpoch,
     bool clearOneShotEpoch = false,
     int? smartWindowMinutes,
+    AlarmVibrationType? vibration,
+    int? vibrationRepeatCount,
+    bool? vibrationLoop,
   }) =>
       BandAlarm(
         id: id ?? this.id,
@@ -78,6 +135,10 @@ class BandAlarm {
             clearOneShotEpoch ? null : (oneShotEpoch ?? this.oneShotEpoch),
         smartWindowMinutes:
             (smartWindowMinutes ?? this.smartWindowMinutes).clamp(0, 60),
+        vibration: vibration ?? this.vibration,
+        vibrationRepeatCount:
+            (vibrationRepeatCount ?? this.vibrationRepeatCount).clamp(1, 5),
+        vibrationLoop: vibrationLoop ?? this.vibrationLoop,
       );
 
   static List<int> _normalizeWeekdays(List<int> raw) {
@@ -142,6 +203,9 @@ class BandAlarm {
         'deleteAfterFire': deleteAfterFire,
         'oneShotEpoch': oneShotEpoch,
         'smartWindowMinutes': smartWindowMinutes,
+        'vibration': vibration.name,
+        'vibrationRepeatCount': vibrationRepeatCount,
+        'vibrationLoop': vibrationLoop,
       };
 
   factory BandAlarm.fromJson(Map<String, dynamic> json) {
@@ -162,6 +226,10 @@ class BandAlarm {
       oneShotEpoch: (json['oneShotEpoch'] as num?)?.toInt(),
       smartWindowMinutes:
           ((json['smartWindowMinutes'] as num?)?.toInt() ?? 0).clamp(0, 60),
+      vibration: AlarmVibrationType.fromName(json['vibration']?.toString()),
+      vibrationRepeatCount:
+          ((json['vibrationRepeatCount'] as num?)?.toInt() ?? 3).clamp(1, 5),
+      vibrationLoop: json['vibrationLoop'] != false,
     );
   }
 
@@ -176,6 +244,9 @@ class BandAlarm {
       other.deleteAfterFire == deleteAfterFire &&
       other.oneShotEpoch == oneShotEpoch &&
       other.smartWindowMinutes == smartWindowMinutes &&
+      other.vibration == vibration &&
+      other.vibrationRepeatCount == vibrationRepeatCount &&
+      other.vibrationLoop == vibrationLoop &&
       _listEq(other.weekdays, weekdays);
 
   static bool _listEq(List<int> a, List<int> b) {
@@ -197,6 +268,9 @@ class BandAlarm {
         deleteAfterFire,
         oneShotEpoch,
         smartWindowMinutes,
+        vibration,
+        vibrationRepeatCount,
+        vibrationLoop,
       );
 }
 
@@ -231,7 +305,10 @@ class BandAlarm {
   final out = <BandAlarm>[];
   for (final a in alarms) {
     if (a.isOneShot && a.enabled && a.oneShotEpoch != null) {
-      if (a.oneShotEpoch! <= nowSec) {
+      final spentEpoch = a.vibration.isCustom
+          ? a.oneShotEpoch! + kCustomAlarmFallbackOffsetSec
+          : a.oneShotEpoch!;
+      if (spentEpoch <= nowSec) {
         changed = true;
         if (a.deleteAfterFire) {
           continue; // auto-delete spent one-shot alarm
@@ -245,31 +322,44 @@ class BandAlarm {
   return (alarms: List.unmodifiable(out), changed: changed);
 }
 
-/// Find the Smart Wake Window of whichever [BandAlarm] owns the currently
-/// armed [epoch] on the strap.
-({DateTime windowEnd, int minutes})? armedBandAlarmSmartWakeWindow({
+/// Find the Smart Wake-enabled [BandAlarm] that owns [epoch] on the strap.
+BandAlarm? armedSmartWakeBandAlarm({
   required int? epoch,
   required List<BandAlarm> alarms,
 }) {
   if (epoch == null) return null;
   final windowEnd = DateTime.fromMillisecondsSinceEpoch(epoch * 1000);
   final weekday0 = windowEnd.weekday - 1;
-  var maxSmart = 0;
+  BandAlarm? best;
   for (final a in alarms) {
     if (!a.enabled || a.smartWindowMinutes <= 0) continue;
-    final matchesOneShot = a.isOneShot && a.oneShotEpoch == epoch;
+    final matchesOneShot = a.isOneShot &&
+        a.oneShotEpoch != null &&
+        (epoch == a.oneShotEpoch ||
+            epoch == a.oneShotEpoch! + kCustomAlarmFallbackOffsetSec);
     final matchesRepeating = !a.isOneShot &&
         a.weekdays.contains(weekday0) &&
         a.hour == windowEnd.hour &&
         a.minute == windowEnd.minute;
     if (matchesOneShot || matchesRepeating) {
-      if (a.smartWindowMinutes > maxSmart) {
-        maxSmart = a.smartWindowMinutes;
+      if (best == null || a.smartWindowMinutes > best.smartWindowMinutes) {
+        best = a;
       }
     }
   }
-  if (maxSmart <= 0) return null;
-  return (windowEnd: windowEnd, minutes: maxSmart);
+  return best;
+}
+
+/// Find the Smart Wake Window of whichever [BandAlarm] owns the currently
+/// armed [epoch] on the strap.
+({DateTime windowEnd, int minutes})? armedBandAlarmSmartWakeWindow({
+  required int? epoch,
+  required List<BandAlarm> alarms,
+}) {
+  final match = armedSmartWakeBandAlarm(epoch: epoch, alarms: alarms);
+  if (match == null) return null;
+  final windowEnd = DateTime.fromMillisecondsSinceEpoch(epoch! * 1000);
+  return (windowEnd: windowEnd, minutes: match.smartWindowMinutes);
 }
 
 /// Whether the user's alarm list expects a wake alarm during tonight's window.

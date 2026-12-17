@@ -217,6 +217,13 @@ class AlarmScreen extends StatelessWidget {
           app.setScheduleDay(weekday: weekday, smartWindowMinutes: minutes)),
       onTest: app.testAlarmBuzz,
       onCancel: app.disableAlarm,
+      onTestVibration: (vibration, repeatCount, loop) => app.testAlarmVibration(
+        vibration: vibration,
+        repeatCount: repeatCount,
+        loop: loop,
+      ),
+      onStopVibration: app.stopBuzzLoop,
+      isBuzzLoopActive: app.isBuzzLoopActive,
     );
   }
 }
@@ -252,6 +259,13 @@ class AlarmScreenView extends StatelessWidget {
       onSetDayTime;
   final Future<void> Function(int weekday, int minutes)? onSetSmartWindow;
   final Future<void> Function()? onTest, onCancel;
+  final Future<void> Function(
+    AlarmVibrationType vibration,
+    int repeatCount,
+    bool loop,
+  )? onTestVibration;
+  final VoidCallback? onStopVibration;
+  final bool isBuzzLoopActive;
 
   const AlarmScreenView({
     super.key,
@@ -270,6 +284,9 @@ class AlarmScreenView extends StatelessWidget {
     this.onSetSmartWindow,
     this.onTest,
     this.onCancel,
+    this.onTestVibration,
+    this.onStopVibration,
+    this.isBuzzLoopActive = false,
   });
 
   bool get _useMultiAlarmUi => onSaveAlarm != null;
@@ -297,6 +314,15 @@ class AlarmScreenView extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(S.x4, 0, S.x4, S.x10),
               children: [
+                if (isBuzzLoopActive && onStopVibration != null) ...[
+                  BigButton(
+                    'Ferma vibrazione',
+                    icon: LucideIcons.square,
+                    color: C.crimson,
+                    onTap: onStopVibration,
+                  ),
+                  const SizedBox(height: S.x3),
+                ],
                 if (fired != null &&
                     calendarDaysBetween(fired, now ?? DateTime.now()) == 0) ...[
                   Align(
@@ -504,7 +530,13 @@ class AlarmScreenView extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(R.lg)),
       ),
-      builder: (_) => BandAlarmEditorSheet(initial: initial, now: refNow),
+      builder: (_) => BandAlarmEditorSheet(
+        initial: initial,
+        now: refNow,
+        connected: connected,
+        onTestVibration: onTestVibration,
+        onStopVibration: onStopVibration,
+      ),
     );
     if (res == null || !c.mounted) return;
     if (res.deleted && initial != null) {
@@ -818,6 +850,12 @@ class _BandAlarmCard extends StatelessWidget {
                           'Smart -${alarm.smartWindowMinutes}m',
                           C.purple,
                           icon: LucideIcons.moon,
+                        ),
+                      if (alarm.vibration.isCustom)
+                        Pill(
+                          alarm.vibrationSummary,
+                          C.blue,
+                          icon: LucideIcons.vibrate,
                         ),
                     ],
                   ),

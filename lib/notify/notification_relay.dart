@@ -38,6 +38,7 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     Future<bool> Function()? quietNow,
     Future<bool> Function()? isScreenOn,
     DateTime Function()? now,
+    this.onVibrationTriggered,
   })  : _buzzPattern = buzzPattern,
         quietNow = quietNow ?? _appQuietNow,
         _isScreenOn = isScreenOn ?? AndroidBackground.isScreenOn,
@@ -68,6 +69,14 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Clock injection for deterministic tests.
   final DateTime Function() _now;
+
+  /// Optional callback invoked once per logical vibration triggered on the strap.
+  final void Function({
+    required String title,
+    required String detail,
+    String? patternLabel,
+    required bool isTest,
+  })? onVibrationTriggered;
 
   static Future<bool> _appQuietNow() async {
     final prefs = await NotificationPrefs.load();
@@ -336,12 +345,30 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> testNativePattern(NativeVibrationType type) async {
     if (!isConnected()) return false;
     stopActiveLoop();
-    return _fireSinglePattern(type);
+    final ok = await _fireSinglePattern(type);
+    if (ok) {
+      onVibrationTriggered?.call(
+        title: 'Test vibrazione',
+        detail: 'Pattern manuale',
+        patternLabel: type.label,
+        isTest: true,
+      );
+    }
+    return ok;
   }
 
   /// Preview a rule's exact vibration action (single, multi-repeat, or loop) on
   /// the connected band.
-  Future<bool> testRule(NotificationRule rule) => playRuleAction(rule);
+  Future<bool> testRule(NotificationRule rule) {
+    if (!isConnected()) return Future.value(false);
+    onVibrationTriggered?.call(
+      title: 'Test regola',
+      detail: rule.describeSentence(displayNameFor),
+      patternLabel: rule.actionSummary,
+      isTest: true,
+    );
+    return playRuleAction(rule);
+  }
 
   /// Execute a rule's vibration action on the strap.
   /// Returns true if the band was connected and playback started.
@@ -664,6 +691,13 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     _lastRuleFireMs[matched.id] = nowMs;
     _lastAnyBuzzMs = nowMs;
 
+    onVibrationTriggered?.call(
+      title: displayNameFor(incoming.packageName),
+      detail: 'Regola: ${matched.describeSentence(displayNameFor)}',
+      patternLabel: matched.actionSummary,
+      isTest: false,
+    );
+
     unawaited(
       playRuleAction(matched, triggerPackage: incoming.packageName)
           .catchError((_) => false),
@@ -693,6 +727,12 @@ class NotificationRelay extends ChangeNotifier with WidgetsBindingObserver {
     if (now - _lastAnyBuzzMs < _globalFloorMs) return;
     _lastBuzzMs[pkg] = now;
     _lastAnyBuzzMs = now;
+    onVibrationTriggered?.call(
+      title: displayNameFor(pkg),
+      detail: 'Notifica da app abilitata',
+      patternLabel: 'Normale',
+      isTest: false,
+    );
     unawaited(buzz().catchError((_) {}));
   }
 

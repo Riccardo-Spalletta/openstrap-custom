@@ -42,6 +42,7 @@ if (keystorePropertiesFile.exists()) {
 }
 fun signingValue(propKey: String, envKey: String): String? =
     keystoreProperties.getProperty(propKey) ?: System.getenv(envKey)
+val isCi = System.getenv("CI") == "true"
 val hasReleaseSigning =
     signingValue("storeFile", "ANDROID_KEYSTORE_PATH") != null
 
@@ -78,7 +79,7 @@ android {
         // frames with "root cause unknown" — which is exactly why the v42 staging
         // ANRs on 0.9.13 were unsymbolicated and hard to triage.
         ndk {
-            debugSymbolLevel = "FULL"
+            debugSymbolLevel = if (isCi) "FULL" else "NONE"
         }
     }
 
@@ -121,7 +122,7 @@ android {
             // block skipped.
             if (hasRealGoogleServicesJson) {
                 configure<com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension> {
-                    nativeSymbolUploadEnabled = true
+                    nativeSymbolUploadEnabled = isCi
                 }
             }
         }

@@ -15,10 +15,13 @@ import '../activity/catalogue.dart' show activityByName;
 import '../ui2.dart';
 import 'detected_activities.dart'
     show ActivityProposalCard, NapProposalEditor, themedActivityRoute;
+import 'day_heart_rate_live.dart';
 import 'home_screen.dart' show go, prettyDay, repoOf;
 import 'log_workout.dart' show LogWorkout, bumpInsights;
 import 'metric_detail.dart'
     show MetricDetail, dayNavRow, detailLinkRow, detailScaffold, pickDay;
+
+export 'day_heart_rate_live.dart' show LiveHrSample, formatClockSeconds;
 
 /// A single 1-minute heart-rate point inside a calendar day.
 typedef MinuteHrPoint = ({int tsSec, int minuteOfDay, int bpm});
@@ -372,7 +375,10 @@ class DayHeartRateScreen extends StatefulWidget {
   /// Test-only preloaded data.
   final DayHrData? data;
 
-  const DayHeartRateScreen({super.key, this.day, this.data});
+  /// Test-only preloaded live single-reading samples.
+  final List<LiveHrSample>? liveSamples;
+
+  const DayHeartRateScreen({super.key, this.day, this.data, this.liveSamples});
 
   @override
   State<DayHeartRateScreen> createState() => _DayHeartRateScreenState();
@@ -389,6 +395,15 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
 
   /// Selected minute of day (0..1439) while scrubbing; null = live/summary mode.
   int? _selectedMin;
+
+  /// Toggle between the 24h minute curve and the live single-reading stream.
+  bool _showLiveView = false;
+
+  /// Selected live reading anchored by timestamp (ms) so incoming beats don't
+  /// shift the cursor under the user's finger.
+  int? _selectedLiveAtMs;
+
+  AppState? _app;
 
   /// Visible viewport window in minutes of day (`[0, 1440]`).
   double _viewStartMin = 0.0;
@@ -407,6 +422,29 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
     } else {
       _load();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (widget.data == null && widget.liveSamples == null) {
+      AppState? app;
+      try {
+        app = context.read<AppState>();
+      } catch (_) {}
+      if (_app != app) {
+        _app?.releaseLiveHrView();
+        _app = app;
+        _app?.retainLiveHrView();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _app?.releaseLiveHrView();
+    _app = null;
+    super.dispose();
   }
 
   @override
@@ -442,6 +480,8 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
     setState(() {
       _day = day;
       _selectedMin = null;
+      _showLiveView = false;
+      _selectedLiveAtMs = null;
       _viewStartMin = 0.0;
       _viewEndMin = 1440.0;
       _actionError = null;
@@ -589,6 +629,7 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
     final p = P.of(c);
     final d = _data ?? const DayHrData();
     final isToday = d.day == null || d.day == todayLabel();
+    final canShowLive = isToday || widget.liveSamples != null;
 
     int? liveHr;
     if (isToday && widget.data == null) {
@@ -596,6 +637,23 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
         liveHr = c.select<AppState, int?>((a) => a.liveHr);
       } catch (_) {}
     }
+
+    List<LiveHrSample> liveSamples = const [];
+    if (widget.liveSamples != null) {
+      liveSamples = widget.liveSamples!;
+    } else if (isToday && widget.data == null) {
+      try {
+        c.select<AppState, int>((a) => a.liveHrTraceRev);
+        liveSamples = c.read<AppState>().liveHrSamples();
+      } catch (_) {}
+    }
+
+    int? selectedLiveIdx;
+    if (_selectedLiveAtMs != null) {
+      final idx = liveSamples.indexWhere((s) => s.atMs == _selectedLiveAtMs);
+      if (idx >= 0) selectedLiveIdx = idx;
+    }
+    final liveMode = _showLiveView && canShowLive;
 
     final selMin = _selectedMin;
     final selectedPoint = selMin == null
@@ -629,18 +687,32 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _buildReadoutHeader(
-                  c,
-                  p,
-                  d: d,
-                  isToday: isToday,
-                  liveHr: liveHr,
-                  selMin: selMin,
-                  selectedPoint: selectedPoint,
-                  activeBand: activeBand,
-                ),
+                if (liveMode)
+                  _buildLiveReadoutHeader(
+                    p,
+                    samples: liveSamples,
+                    liveHr: liveHr,
+                    selectedIdx: selectedLiveIdx,
+                  )
+                else
+                  _buildReadoutHeader(
+                    c,
+                    p,
+                    d: d,
+                    isToday: isToday,
+                    liveHr: liveHr,
+                    selMin: selMin,
+                    selectedPoint: selectedPoint,
+                    activeBand: activeBand,
+                  ),
+                if (canShowLive) ...[
+                  const SizedBox(height: S.x3),
+                  _buildModeToggle(p),
+                ],
                 const SizedBox(height: S.x4),
-                if (d.points.isEmpty)
+                if (liveMode)
+                  _buildLiveSection(p, liveSamples, selectedLiveIdx)
+                else if (d.points.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: S.x6),
                     child: Column(
@@ -830,6 +902,171 @@ class _DayHeartRateScreenState extends State<DayHeartRateScreen>
             () => go(c, const MetricDetail('resting_hr')),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildModeToggle(P p) {
+    Widget chip(String label, bool active, VoidCallback onTap) => Pressable(
+          onTap: onTap,
+          semanticLabel: 'Vista $label',
+          child: Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: S.x3, vertical: S.x1 + 2),
+            decoration: BoxDecoration(
+              color: active ? p.wash(C.crimson) : p.card2,
+              borderRadius: R.rPill,
+            ),
+            child: Text(
+              label,
+              style: F.over.copyWith(
+                color: active ? p.on(C.crimson) : p.ink2,
+                fontWeight: active ? FontWeight.w600 : null,
+              ),
+            ),
+          ),
+        );
+
+    return Wrap(
+      spacing: S.x2,
+      runSpacing: S.x1,
+      children: [
+        chip('Giornata', !_showLiveView, () {
+          if (_showLiveView) setState(() => _showLiveView = false);
+        }),
+        chip('Live (singoli)', _showLiveView, () {
+          if (!_showLiveView) setState(() => _showLiveView = true);
+        }),
+      ],
+    );
+  }
+
+  Widget _buildLiveReadoutHeader(
+    P p, {
+    required List<LiveHrSample> samples,
+    required int? liveHr,
+    required int? selectedIdx,
+  }) {
+    final isScrubbing = selectedIdx != null;
+    final selected = isScrubbing ? samples[selectedIdx] : null;
+    final int? displayBpm = isScrubbing
+        ? selected!.bpm
+        : (liveHr ?? (samples.isNotEmpty ? samples.last.bpm : null));
+
+    final subtitle = isScrubbing
+        ? 'Lettura ${selectedIdx + 1} di ${samples.length}'
+        : samples.isNotEmpty
+            ? 'Ultime ${samples.length} letture · Tocca o trascina per ogni battito'
+            : 'In attesa delle letture live dalla band';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(LucideIcons.heart, size: 22, color: p.on(C.crimson)),
+            const SizedBox(width: S.x2),
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(
+                      displayBpm != null ? '$displayBpm' : '—',
+                      style: F.n48.copyWith(color: p.ink),
+                    ),
+                    const SizedBox(width: S.x2),
+                    Text('bpm', style: F.body.copyWith(color: p.ink3)),
+                  ],
+                ),
+              ),
+            ),
+            if (isScrubbing)
+              Pill(
+                formatClockSeconds(selected!.atMs),
+                C.crimson,
+                icon: LucideIcons.clock,
+              )
+            else if (samples.isNotEmpty || liveHr != null)
+              const Pill('LIVE', C.crimson, icon: LucideIcons.radio)
+            else
+              const Pill('Offline', C.silverDark),
+          ],
+        ),
+        const SizedBox(height: S.x1),
+        Text(
+          subtitle,
+          style: F.cap.copyWith(color: p.ink3),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLiveSection(
+    P p,
+    List<LiveHrSample> samples,
+    int? selectedIdx,
+  ) {
+    if (samples.length < 2) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: S.x6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'In attesa delle letture live dalla band…',
+              style: F.body.copyWith(color: p.ink2),
+            ),
+            const SizedBox(height: S.x1),
+            Text(
+              'Servono almeno 2 letture consecutive per tracciare i singoli battiti.',
+              style: F.cap.copyWith(color: p.ink3),
+            ),
+          ],
+        ),
+      );
+    }
+
+    var mn = samples.first.bpm;
+    var mx = samples.first.bpm;
+    var sum = 0;
+    for (final s in samples) {
+      if (s.bpm < mn) mn = s.bpm;
+      if (s.bpm > mx) mx = s.bpm;
+      sum += s.bpm;
+    }
+    final avg = (sum / samples.length).round();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        LiveHrScrubChart(
+          samples: samples,
+          selectedIndex: selectedIdx,
+          onSelectIndex: (idx) =>
+              setState(() => _selectedLiveAtMs = samples[idx].atMs),
+        ),
+        const SizedBox(height: S.x3),
+        LiveHrScrubControls(
+          canStep: samples.length > 1,
+          isScrubbing: selectedIdx != null,
+          onStep: (delta) {
+            final cur = selectedIdx ?? samples.length - 1;
+            final next = (cur + delta).clamp(0, samples.length - 1);
+            setState(() => _selectedLiveAtMs = samples[next].atMs);
+          },
+          onReset: () => setState(() => _selectedLiveAtMs = null),
+        ),
+        const SizedBox(height: S.x3),
+        Text(
+          'Min $mn · Media $avg · Max $mx bpm (non salvate; stream live)',
+          style: F.over.copyWith(color: p.ink3),
+        ),
       ],
     );
   }

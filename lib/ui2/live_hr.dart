@@ -56,6 +56,22 @@ String? _nextDevice(AppState app, List<HealthSource> ranked, String? current) {
   return ids[(i + 1) % ids.length];
 }
 
+/// Builds a sparkline [AxisSpec] with a minimum vertical span so tiny
+/// 1–2 bpm ripples on a fresh trace never stretch into false spikes.
+AxisSpec liveHrSparkAxis(List<int> trace, {double minSpan = 16.0}) {
+  final mn = trace.reduce(math.min).toDouble();
+  final mx = trace.reduce(math.max).toDouble();
+  final span = math.max(minSpan, (mx - mn) + 4.0);
+  final mid = (mn + mx) / 2.0;
+  final lo = math.max(0.0, mid - span / 2.0);
+  return AxisSpec(
+    min: lo,
+    max: lo + span,
+    ticks: 3,
+    format: (v) => '${v.round()}',
+  );
+}
+
 /// The live reading as a card: the number, and the recent readings behind it.
 class LiveHrCard extends StatefulWidget {
   /// The real one: reads the live stream off [AppState].
@@ -203,6 +219,7 @@ class _LiveHrCardState extends State<LiveHrCard> {
                 [for (final v in trace) v.toDouble()],
                 C.crimson,
                 fill: false,
+                axis: liveHrSparkAxis(trace),
               ),
               size: Size.infinite,
             ),

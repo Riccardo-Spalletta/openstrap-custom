@@ -59,6 +59,41 @@ void main() {
     expect(app.liveHrTrace('ring-A'), [99]);
   });
 
+  test('a gap > liveHrMaxAge resets the trace so sessions do not splice', () {
+    final app = AppState.forTesting();
+    addTearDown(app.dispose);
+    final t = DateTime.now().millisecondsSinceEpoch;
+    app.debugFeedEngineState('', _state(62, t));
+    app.debugFeedEngineState('', _state(64, t + 1000));
+    expect(app.liveHrTrace(''), [62, 64]);
+
+    // Resuming within liveHrMaxAge keeps continuity.
+    app.debugFeedEngineState(
+        '', _state(66, t + 1000 + AppState.liveHrMaxAge.inMilliseconds));
+    expect(app.liveHrTrace(''), [62, 64, 66]);
+
+    // Resuming after a longer pause (> 10 s) starts a clean trace.
+    final resumedAt =
+        t + 1000 + AppState.liveHrMaxAge.inMilliseconds + AppState.liveHrMaxAge.inMilliseconds + 1;
+    app.debugFeedEngineState('', _state(88, resumedAt));
+    expect(app.liveHrTrace(''), [88]);
+  });
+
+  test('out-of-order older samples are ignored and liveHrSamples preserves timestamps', () {
+    final app = AppState.forTesting();
+    addTearDown(app.dispose);
+    final t = DateTime.now().millisecondsSinceEpoch;
+    app.debugFeedEngineState('', _state(60, t + 1000));
+    app.debugFeedEngineState('', _state(120, t)); // older -> ignored
+    app.debugFeedEngineState('', _state(65, t + 2000));
+
+    expect(app.liveHrTrace(''), [60, 65]);
+    expect(app.liveHrSamples(''), [
+      (atMs: t + 1000, bpm: 60),
+      (atMs: t + 2000, bpm: 65),
+    ]);
+  });
+
   test('liveHrDeviceId follows signal_priority and falls through to the '
       'ladder when the table is silent', () {
     final app = AppState.forTesting();

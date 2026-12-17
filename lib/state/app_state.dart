@@ -4941,6 +4941,17 @@ class AppState extends ChangeNotifier {
     return [for (final e in _liveHrTrace) if (e.deviceId == id) e.hr];
   }
 
+  /// Recent live readings with exact arrival timestamps (epoch ms),
+  /// oldest → newest, for interactive single-reading inspection.
+  List<({int atMs, int bpm})> liveHrSamples([String? deviceId]) {
+    final id = deviceId ?? liveHrDeviceId;
+    if (id == null) return const [];
+    return [
+      for (final e in _liveHrTrace)
+        if (e.deviceId == id) (atMs: e.at, bpm: e.hr),
+    ];
+  }
+
   /// Bumped on every appended sample. A `select` on the trace's LENGTH stops
   /// firing the moment the buffer is full — length is pinned at
   /// [liveHrTraceMax] from then on — so a card watching length would draw the
@@ -5037,6 +5048,13 @@ class AppState extends ChangeNotifier {
         at == _liveHrTraceAt[deviceId] ||
         at == _liveHrClearedAt[deviceId]) {
       return false;
+    }
+    final prevAt = _liveHrTraceAt[deviceId];
+    if (prevAt != null) {
+      if (at < prevAt) return false;
+      if (at - prevAt > liveHrMaxAge.inMilliseconds) {
+        _liveHrTrace.removeWhere((e) => e.deviceId == deviceId);
+      }
     }
     _liveHrTraceAt[deviceId] = at;
     _liveHrTrace.add((at: at, hr: hr, deviceId: deviceId));

@@ -171,4 +171,65 @@ void main() {
     expect(find.text('58'), findsOneWidget);
     expect(find.text('67'), findsOneWidget);
   });
+
+  test('liveHrSparkAxis enforces minimum 16 bpm span and expands when needed', () {
+    final tight = liveHrSparkAxis([62, 63, 64]);
+    expect(tight.max - tight.min, closeTo(16.0, 1e-6));
+    expect(tight.min, lessThanOrEqualTo(62));
+    expect(tight.max, greaterThanOrEqualTo(64));
+
+    final wide = liveHrSparkAxis([55, 95]);
+    expect(wide.max - wide.min, closeTo(44.0, 1e-6));
+    expect(wide.min, lessThanOrEqualTo(55));
+    expect(wide.max, greaterThanOrEqualTo(95));
+  });
+
+  testWidgets('Live (singoli) tab inspects individual readings and resets to Live',
+      (tester) async {
+    final t0 = DateTime(2026, 12, 17, 14, 10, 0).millisecondsSinceEpoch;
+    final t1 = DateTime(2026, 12, 17, 14, 10, 1).millisecondsSinceEpoch;
+    final t2 = DateTime(2026, 12, 17, 14, 10, 2).millisecondsSinceEpoch;
+
+    final live = <LiveHrSample>[
+      (atMs: t0, bpm: 61),
+      (atMs: t1, bpm: 66),
+      (atMs: t2, bpm: 73),
+    ];
+
+    const data = DayHrData(
+      day: '2026-12-17',
+      days: ['2026-12-17'],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.dark),
+        home: DayHeartRateScreen(data: data, liveSamples: live),
+      ),
+    );
+
+    expect(find.text('Live (singoli)'), findsOneWidget);
+    await tester.tap(find.text('Live (singoli)'));
+    await tester.pump();
+
+    expect(find.text('73'), findsOneWidget);
+    expect(find.text('LIVE'), findsOneWidget);
+
+    await tester.tap(find.text('-1'));
+    await tester.pump();
+    expect(find.text('66'), findsOneWidget);
+    expect(find.text('14:10:01'), findsWidgets);
+    expect(find.text('Lettura 2 di 3'), findsOneWidget);
+
+    await tester.tap(find.text('-1'));
+    await tester.pump();
+    expect(find.text('61'), findsOneWidget);
+    expect(find.text('14:10:00'), findsWidgets);
+    expect(find.text('Lettura 1 di 3'), findsOneWidget);
+
+    await tester.tap(find.text('Live'));
+    await tester.pump();
+    expect(find.text('73'), findsOneWidget);
+    expect(find.text('LIVE'), findsOneWidget);
+  });
 }

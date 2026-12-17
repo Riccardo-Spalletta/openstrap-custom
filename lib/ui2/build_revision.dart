@@ -2,4 +2,4 @@
 /// Increment [kPoohwEditRev] on every change so live Hot Reload updates are
 /// immediately visible on screen.
 const int kPoohwEditRev = 0;
-const String kPoohwVersionBadge = 'v93.$kPoohwEditRev';
+const String kPoohwVersionBadge = 'v94.$kPoohwEditRev';

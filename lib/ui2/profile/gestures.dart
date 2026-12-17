@@ -39,6 +39,8 @@ class BandGestures extends StatelessWidget {
         chosen: g.doubleTap,
         supported: g.supported,
         onPick: g.setDoubleTap,
+        hapticFeedback: g.doubleTapHaptic,
+        onToggleHaptic: g.setDoubleTapHaptic,
       ),
     );
   }
@@ -52,17 +54,24 @@ class BandGesturesView extends StatelessWidget {
 
   final ValueChanged<DeviceAction>? onPick;
 
+  final bool hapticFeedback;
+  final ValueChanged<bool>? onToggleHaptic;
+
   const BandGesturesView({
     super.key,
     required this.chosen,
     required this.supported,
     this.onPick,
+    this.hapticFeedback = true,
+    this.onToggleHaptic,
   });
 
   @override
   Widget build(BuildContext c) {
     final p = P.of(c);
     final l = AppLocalizations.of(c);
+    final isIt =
+        (l?.localeName ?? Localizations.localeOf(c).languageCode).startsWith('it');
     // Enum order, filtered to this phone: nothing first (it is the default and
     // the way back out), then the in-app actions, then whatever the OS offered.
     final offered = [
@@ -87,10 +96,33 @@ class BandGesturesView extends StatelessWidget {
                 Section(
                   l?.gesturesSectionTitle ?? 'Tap the band twice',
                   Surface(
-                    child: Text(
-                      l?.gesturesSectionBody ??
-                          'Works only while the app is connected. A tap the band saved while your phone was away is ignored, so it never fires hours late.',
-                      style: F.body.copyWith(color: p.ink2, height: 1.4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l?.gesturesSectionBody ??
+                              'Works only while the app is connected. A tap the band saved while your phone was away is ignored, so it never fires hours late.',
+                          style: F.body.copyWith(color: p.ink2, height: 1.4),
+                        ),
+                        const SizedBox(height: S.x3),
+                        Divider(height: 1, color: p.line),
+                        SetRow(
+                          LucideIcons.vibrate,
+                          C.indigo,
+                          isIt ? 'Vibrazione di conferma' : 'Confirmation buzz',
+                          sub: isIt
+                              ? 'Breve vibrazione sul bracciale quando rileva il doppio tocco (solo a telefono connesso; offline il firmware non la supporta).'
+                              : 'Short pulse on the band when a double-tap is detected (only while connected; offline firmware does not support it).',
+                          chevron: false,
+                          trailing: Switch(
+                            value: hapticFeedback,
+                            onChanged: onToggleHaptic,
+                          ),
+                          onTap: onToggleHaptic == null
+                              ? null
+                              : () => onToggleHaptic!(!hapticFeedback),
+                        ),
+                      ],
                     ),
                   ),
                 ),

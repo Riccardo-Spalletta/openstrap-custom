@@ -11,10 +11,14 @@ import 'device_action.dart';
 
 class GestureSettings extends ChangeNotifier {
   static const _kDoubleTap = 'gesture_double_tap';
+  static const _kDoubleTapHaptic = 'gesture_double_tap_haptic';
 
   /// What a double-tap currently does. Defaults to nothing — opt-in, so we never
   /// surprise a user (or pay the iOS bg keep-alive cost) until they pick an action.
   DeviceAction doubleTap = DeviceAction.none;
+
+  /// Whether the band buzzes briefly on live double-tap detection. Defaults ON.
+  bool doubleTapHaptic = true;
 
   /// Actions offerable on THIS platform: `none` always, plus whatever native says
   /// it can do. Until bootstrap() runs we only know `none`.
@@ -24,6 +28,7 @@ class GestureSettings extends ChangeNotifier {
   Future<void> bootstrap() async {
     final prefs = await SharedPreferences.getInstance();
     doubleTap = DeviceActionX.fromId(prefs.getString(_kDoubleTap)) ?? DeviceAction.none;
+    doubleTapHaptic = prefs.getBool(_kDoubleTapHaptic) ?? true;
 
     final caps = await DeviceActions.capabilities();
     supported = {
@@ -49,6 +54,14 @@ class GestureSettings extends ChangeNotifier {
     doubleTap = action;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kDoubleTap, action.id);
+    notifyListeners();
+  }
+
+  Future<void> setDoubleTapHaptic(bool enabled) async {
+    if (enabled == doubleTapHaptic) return;
+    doubleTapHaptic = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kDoubleTapHaptic, enabled);
     notifyListeners();
   }
 

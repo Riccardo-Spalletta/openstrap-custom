@@ -24,6 +24,7 @@ class GestureDispatcher {
   final Future<void> Function()? onMarkMoment;
   final Future<void> Function()? onWorkoutToggle;
   final Future<void> Function()? onLogWater;
+  final Future<void> Function()? onFeedback;
 
   GestureDispatcher({
     required this.settings,
@@ -31,6 +32,7 @@ class GestureDispatcher {
     this.onMarkMoment,
     this.onWorkoutToggle,
     this.onLogWater,
+    this.onFeedback,
   });
 
   static const int _doubleTapEventId = 14; // EventId.doubleTap
@@ -49,7 +51,8 @@ class GestureDispatcher {
   void onEvent(int eventId, int tsEpoch, String hex) {
     if (eventId != _doubleTapEventId) return;
     final action = settings.doubleTap;
-    if (action == DeviceAction.none) return;
+    final wantFeedback = settings.doubleTapHaptic && onFeedback != null;
+    if (action == DeviceAction.none && !wantFeedback) return;
 
     final nowSec = now().millisecondsSinceEpoch ~/ 1000;
     final age = nowSec - tsEpoch;
@@ -64,6 +67,8 @@ class GestureDispatcher {
     final nowMs = now().millisecondsSinceEpoch;
     if (nowMs - _lastFiredMs < _debounceMs) return;
     _lastFiredMs = nowMs;
+    if (wantFeedback) onFeedback?.call();
+    if (action == DeviceAction.none) return;
 
     log?.call('[gesture] double-tap → ${action.id}');
     if (action.isInApp) {

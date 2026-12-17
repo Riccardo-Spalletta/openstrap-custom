@@ -31,6 +31,8 @@ Future<void> _pump(
   required Set<DeviceAction> supported,
   DeviceAction chosen = DeviceAction.none,
   ValueChanged<DeviceAction>? onPick,
+  bool hapticFeedback = true,
+  ValueChanged<bool>? onToggleHaptic,
   double scale = 1,
   Brightness brightness = Brightness.light,
 }) async {
@@ -46,6 +48,8 @@ Future<void> _pump(
           chosen: chosen,
           supported: supported,
           onPick: onPick,
+          hapticFeedback: hapticFeedback,
+          onToggleHaptic: onToggleHaptic,
         ),
       ),
     ),
@@ -130,11 +134,36 @@ void main() {
       expect(picked, DeviceAction.ringPhone);
     });
 
+    testWidgets(
+        'confirmation buzz toggle defaults ON, toggles independently of DeviceAction rows',
+        (t) async {
+      bool? toggled;
+      DeviceAction? picked;
+      await _pump(
+        t,
+        supported: _supported({DeviceAction.ringPhone}),
+        onPick: (a) => picked = a,
+        onToggleHaptic: (v) => toggled = v,
+      );
+
+      expect(layoutFaults, isEmpty);
+      expect(find.text('Confirmation buzz'), findsOneWidget);
+      final sw = t.widget<Switch>(find.byType(Switch));
+      expect(sw.value, isTrue);
+
+      await t.tap(find.byType(Switch));
+      await t.pumpAndSettle();
+      expect(toggled, isFalse);
+      expect(picked, isNull);
+    });
+
     testWidgets('nothing overflows at 3.1x, in either theme', (t) async {
       for (final b in Brightness.values) {
         await _pump(t,
             supported: _supported({DeviceAction.ringPhone, DeviceAction.torch}),
             chosen: DeviceAction.logWater,
+            hapticFeedback: true,
+            onToggleHaptic: (_) {},
             scale: 3.1,
             brightness: b);
         expect(layoutFaults, isEmpty, reason: '$b');

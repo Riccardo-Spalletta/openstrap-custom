@@ -2101,6 +2101,7 @@ class AppState extends ChangeNotifier {
       onMarkMoment: _markMomentFromGesture,
       onWorkoutToggle: _toggleWorkoutFromGesture,
       onLogWater: _logWaterFromGesture,
+      onFeedback: _onDoubleTapHapticFeedback,
     );
     engine = BleEngine(
       onRecord: _onRecord,
@@ -2257,6 +2258,7 @@ class AppState extends ChangeNotifier {
       onMarkMoment: _markMomentFromGesture,
       onWorkoutToggle: _toggleWorkoutFromGesture,
       onLogWater: _logWaterFromGesture,
+      onFeedback: _onDoubleTapHapticFeedback,
     );
     this.engine = engine ??
         BleEngine(
@@ -3369,7 +3371,10 @@ class AppState extends ChangeNotifier {
     _gestureController.onEvent(id, ts, hex);
   }
 
+  int _lastDoubleTapDismissMs = 0;
+
   void _onBandDoubleTapDismiss() {
+    _lastDoubleTapDismissMs = DateTime.now().millisecondsSinceEpoch;
     if (notificationRelay.isLooping) {
       _log('[notify] band double-tap stopped active notification vibration loop');
       notificationRelay.stopActiveLoop();
@@ -3377,6 +3382,20 @@ class AppState extends ChangeNotifier {
     if (isBuzzLoopActive) {
       stopBuzzLoop();
     }
+  }
+
+  Future<void> _onDoubleTapHapticFeedback() async {
+    if (!isConnected || notificationRelay.isLooping || isBuzzLoopActive) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (nowMs - _lastDoubleTapDismissMs < 2000) return;
+    final delivered = await engine.buzzDelivered();
+    vibrationLog.record(
+      source: VibrationSource.other,
+      title: 'Doppio tap',
+      detail: 'Feedback tattile doppio tocco',
+      patternLabel: 'Veloce',
+      delivered: delivered,
+    );
   }
 
   /// Why start-up failed, or null if it did not. Drives [AppRoute.failed].
